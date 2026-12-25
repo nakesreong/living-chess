@@ -229,7 +229,9 @@ function quiescence(chess, alpha, beta, qDepth, deadline) {
   const standPat = evaluateBoard(chess);
   if (standPat >= beta) return beta;
   if (alpha < standPat) alpha = standPat;
-  if (qDepth <= 0 || Date.now() > deadline) return alpha;
+  if (qDepth <= 0) return alpha;
+  // Never abort before checking direct recaptures at top quiescence ply (prevents Qxg3?? horizon bugs!)
+  if (qDepth < 4 && Date.now() > deadline) return alpha;
 
   const moves = chess.moves({ verbose: true }).filter((m) => m.captured || m.promotion);
   moves.sort((a, b) => scoreMoveOrder(b) - scoreMoveOrder(a));
@@ -249,7 +251,10 @@ function negamax(chess, depth, alpha, beta, useQuiesce, deadline) {
     if (chess.isCheckmate()) return -90000 - depth * 100;
     return 0;
   }
-  if (depth === 0 || Date.now() > deadline) {
+  if (depth === 0) {
+    return useQuiesce ? quiescence(chess, alpha, beta, 4, deadline) : evaluateBoard(chess);
+  }
+  if (Date.now() > deadline && depth > 1) {
     return useQuiesce ? quiescence(chess, alpha, beta, 4, deadline) : evaluateBoard(chess);
   }
 
@@ -342,13 +347,13 @@ function analyzeAttemptedMove(fen, attemptedFrom, attemptedTo, promotion = 'q') 
     return { legal: false, error: 'Нелегальный ход' };
   }
 
-  const deadline = Date.now() + 350;
+  const deadline = Date.now() + 900;
 
-  // Evaluate ALL legal White moves at depth 2 + quiescence to get accurate ranking & swing
+  // Evaluate ALL legal White moves at depth 2 (1 ply + quiescence) with full recapture accuracy
   const evaluated = [];
   for (const m of legalMoves) {
     baseChess.move(m);
-    const val = -negamax(baseChess, 1, -Infinity, Infinity, true, deadline);
+    const val = -negamax(baseChess, 1, -100000, 100000, true, deadline);
     baseChess.undo();
     evaluated.push({ move: m, scoreCp: val });
   }
@@ -375,9 +380,10 @@ function analyzeAttemptedMove(fen, attemptedFrom, attemptedTo, promotion = 'q') 
 
   if (!afterChess.isGameOver()) {
     const blackMoves = afterChess.moves({ verbose: true });
+    blackMoves.sort((a, b) => scoreMoveOrder(b) - scoreMoveOrder(a));
     let bestReply = null;
     let bestReplyVal = -Infinity;
-    const replyDeadline = Date.now() + 200;
+    const replyDeadline = Date.now() + 800;
 
     for (const bm of blackMoves) {
       afterChess.move(bm);
@@ -388,7 +394,8 @@ function analyzeAttemptedMove(fen, attemptedFrom, attemptedTo, promotion = 'q') 
         afterChess.undo();
         break;
       }
-      const v = -negamax(afterChess, 1, -Infinity, Infinity, true, replyDeadline);
+      // Always evaluate with proper alpha-beta & guaranteed 1st-ply quiescence recapture!
+      const v = -negamax(afterChess, 1, -100000, 100000, true, replyDeadline);
       afterChess.undo();
       if (v > bestReplyVal) {
         bestReplyVal = v;

@@ -22,6 +22,8 @@
     skinId: localStorage.getItem('living_chess_skin') || 'staunton_classic',
     rendererId: localStorage.getItem('living_chess_renderer') || 'dom-2d',
     activeRenderer: null,
+    replyTarget: null, // { id, sender, piece, square, color, text }
+    bannerPayload: null,
     lastGameOverShown: null
   };
 
@@ -212,6 +214,26 @@
 
   // --- HUD & War Room UI ---
 
+  function setReplyTarget(target) {
+    state.replyTarget = target;
+    const bar = $('replyPreview');
+    if (!target) {
+      bar.classList.add('hidden');
+      return;
+    }
+    $('replyStripe').style.background = target.color || '#eab308';
+    $('replyPreviewHead').textContent = `↩ Ответ для ${target.sender}`;
+    $('replyPreviewText').textContent = `«${target.text}»`;
+    bar.classList.remove('hidden');
+    chatInput.focus();
+    chatInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function autoSizeTextarea() {
+    chatInput.style.height = 'auto';
+    chatInput.style.height = `${Math.min(chatInput.scrollHeight, 110)}px`;
+  }
+
   function renderBanner() {
     const banner = $('boardBanner');
     const veto = state.game.pendingVeto;
@@ -226,6 +248,14 @@
       $('bannerSpeaker').textContent = veto.speakerLabel;
       $('bannerTag').textContent = `ВЕТО на ${veto.attemptedSan}`;
       $('bannerText').textContent = veto.message;
+      state.bannerPayload = {
+        id: 'banner-veto',
+        sender: veto.speakerLabel,
+        piece: veto.speakerPiece,
+        square: veto.speakerSquare,
+        color: '#f43f5e',
+        text: veto.message
+      };
       return;
     }
 
@@ -243,6 +273,14 @@
         latest.kind === 'accept' ? 'Договорились' :
         latest.moveSan ? `Ход ${latest.moveSan}` : 'Совет';
       $('bannerText').textContent = latest.text;
+      state.bannerPayload = {
+        id: latest.id,
+        sender: latest.sender,
+        piece: latest.piece || null,
+        square: latest.square || null,
+        color: latest.color || '#eab308',
+        text: latest.text
+      };
     }
   }
 
@@ -305,9 +343,48 @@
         head.appendChild(tag);
       }
 
-      const body = document.createElement('div');
-      body.textContent = m.text;
+      if (m.kind !== 'player' && m.kind !== 'system' && m.kind !== 'override') {
+        const replyBtn = document.createElement('button');
+        replyBtn.type = 'button';
+        replyBtn.className = 'msg-reply-btn';
+        replyBtn.textContent = '↩ Ответить';
+        replyBtn.title = 'Цитировать эту реплику (можно выделить часть текста мышкой)';
+        replyBtn.addEventListener('click', () => {
+          const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+          const quoteText = sel && m.text.includes(sel) ? sel : m.text;
+          setReplyTarget({
+            id: m.id,
+            sender: m.sender,
+            piece: m.piece || null,
+            square: m.square || null,
+            color: m.color || '#eab308',
+            text: quoteText
+          });
+        });
+        head.appendChild(replyBtn);
+      }
+
       div.appendChild(head);
+
+      if (m.replyTo && m.replyTo.text) {
+        const q = document.createElement('div');
+        q.className = 'msg-quote';
+        q.style.borderLeftColor = m.replyTo.color || '#eab308';
+        const qa = document.createElement('div');
+        qa.className = 'msg-quote-author';
+        qa.style.color = m.replyTo.color || '#fde68a';
+        qa.textContent = m.replyTo.sender || 'Штаб';
+        const qt = document.createElement('div');
+        qt.className = 'msg-quote-text';
+        qt.textContent = m.replyTo.text;
+        q.appendChild(qa);
+        q.appendChild(qt);
+        div.appendChild(q);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      body.textContent = m.text;
       div.appendChild(body);
 
       if (m.lesson) {
@@ -423,11 +500,13 @@
   }
 
   async function sendChat(message, isHintRequest = false) {
+    const replyTo = isHintRequest ? null : state.replyTarget;
+    if (!isHintRequest) setReplyTarget(null);
     setBusy(true, isHintRequest ? 'Собираем Военный Совет…' : 'Фигуры читают твой аргумент…');
     try {
       const res = await api('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message, isHintRequest, apiKey: state.apiKey })
+        body: JSON.stringify({ message, replyTo, isHintRequest, apiKey: state.apiKey })
       });
       state.game = res.state;
       state.arrows = [];
@@ -479,8 +558,36 @@
   $('btnOverrideVeto').addEventListener('click', () => resolveVeto('override'));
   $('btnCancelVeto').addEventListener('click', () => resolveVeto('cancel'));
   $('btnArgueVeto').addEventListener('click', () => {
-    chatInput.focus();
-    chatInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const veto = state.game?.pendingVeto;
+    if (veto) {
+      setReplyTarget({
+        id: 'veto-current',
+        sender: veto.speakerLabel,
+        piece: veto.speakerPiece,
+        square: veto.speakerSquare,
+        color: '#f43f5e',
+        text: veto.message
+      });
+    } else {
+      chatInput.focus();
+      chatInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+
+  $('btnBannerReply').addEventListener('click', () => {
+    if (state.bannerPayload) setReplyTarget(state.bannerPayload);
+  });
+
+  $('btnCancelReply').addEventListener('click', () => setReplyTarget(null));
+
+  chatInput.addEventListener('input', autoSizeTextarea);
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      $('chatForm').requestSubmit();
+    } else if (e.key === 'Escape' && state.replyTarget) {
+      setReplyTarget(null);
+    }
   });
 
   $('btnHint').addEventListener('click', () => sendChat('', true));
@@ -506,6 +613,7 @@
     const msg = chatInput.value.trim();
     if (!msg || state.busy) return;
     chatInput.value = '';
+    autoSizeTextarea();
     await sendChat(msg, false);
   });
 

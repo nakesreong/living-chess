@@ -364,6 +364,24 @@ html, body {
   font-size: 12.5px;
 }
 
+.banner-reply-btn {
+  margin-left: auto;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 7px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.banner-reply-btn:hover {
+  color: var(--text);
+  border-color: var(--gold);
+  background: rgba(234, 179, 8, 0.12);
+}
+
 .banner-tag {
   font-size: 10px;
   text-transform: uppercase;
@@ -702,9 +720,9 @@ html, body {
   border-radius: var(--radius);
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 135px);
-  min-height: 520px;
-  max-height: 760px;
+  height: calc(100dvh - 125px);
+  min-height: 540px;
+  max-height: 820px;
   overflow: hidden;
 }
 
@@ -814,8 +832,60 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   font-size: 12px;
+}
+
+.msg-reply-btn {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.msg:hover .msg-reply-btn, .msg-reply-btn:focus {
+  opacity: 1;
+}
+
+.msg-reply-btn:hover {
+  color: #fde68a;
+  border-color: rgba(234, 179, 8, 0.4);
+  background: rgba(234, 179, 8, 0.1);
+}
+
+.msg-quote {
+  margin: 0 0 6px;
+  padding: 5px 8px;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.msg-quote-author {
+  font-weight: 700;
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+.msg-quote-text {
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.msg-body {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .msg-sender {
@@ -869,15 +939,69 @@ html, body {
   border-color: #574d42;
 }
 
+/* Reply Quote Preview Bar above input */
+.reply-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #231f1b;
+  border-top: 1px solid rgba(234, 179, 8, 0.35);
+}
+
+.reply-bar-stripe {
+  width: 3px;
+  align-self: stretch;
+  border-radius: 3px;
+  background: var(--gold);
+  flex-shrink: 0;
+}
+
+.reply-preview-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.reply-preview-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+  margin-bottom: 2px;
+}
+
+.reply-preview-text {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-cancel-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.reply-cancel-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
 /* Chat form */
 .chat-form {
   display: flex;
+  align-items: flex-end;
   gap: 7px;
   padding: 8px 10px 10px;
   background: var(--surface-2);
 }
 
-.chat-form input {
+.chat-form textarea {
   flex: 1;
   min-width: 0;
   background: var(--bg);
@@ -885,11 +1009,16 @@ html, body {
   color: var(--text);
   border-radius: 10px;
   padding: 9px 11px;
+  font-family: inherit;
   font-size: 13.5px;
+  line-height: 1.38;
+  resize: none;
+  max-height: 110px;
+  overflow-y: auto;
   outline: none;
 }
 
-.chat-form input:focus {
+.chat-form textarea:focus {
   border-color: var(--gold);
 }
 

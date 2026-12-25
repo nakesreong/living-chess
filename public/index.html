@@ -60,6 +60,7 @@
             <div class="banner-head">
               <strong id="bannerSpeaker">Ладья a1</strong>
               <span class="banner-tag" id="bannerTag">Совет</span>
+              <button class="banner-reply-btn" id="btnBannerReply" title="Цитировать эту реплику и ответить">↩ Ответить</button>
             </div>
             <p id="bannerText">Двигай первую фигуру, Капитан — мы на одной стороне доски.</p>
           </div>
@@ -135,13 +136,23 @@
           <button class="chip" data-msg="Чёрные чем-нибудь грозят прямо сейчас?">Что грозит?</button>
         </div>
 
+        <!-- Active Reply/Quote Bar -->
+        <div class="reply-preview hidden" id="replyPreview">
+          <div class="reply-bar-stripe" id="replyStripe"></div>
+          <div class="reply-preview-body">
+            <div class="reply-preview-head" id="replyPreviewHead">↩ Ответ</div>
+            <div class="reply-preview-text" id="replyPreviewText"></div>
+          </div>
+          <button type="button" class="reply-cancel-btn" id="btnCancelReply" title="Отменить цитату">✕</button>
+        </div>
+
         <form class="chat-form" id="chatForm">
-          <input
-            type="text"
+          <textarea
             id="chatInput"
-            placeholder="Поспорить с фигурой или спросить совет…"
+            rows="1"
+            placeholder="Поспорить с фигурой или спросить совет… (Enter — отправить, Shift+Enter — перенос)"
             autocomplete="off"
-          />
+          ></textarea>
           <button type="submit" class="btn btn-primary" id="btnSend">Отправить</button>
         </form>
       </aside>

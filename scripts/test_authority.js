@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const auth = require('../engine/authority');
+const bot = require('../engine/bot');
 
 let passed = 0;
 function test(name, fn) {
@@ -93,4 +94,12 @@ test('Persistent career record shifts baseline authority across wins & losses', 
   }
 });
 
-console.log(`ALL ${passed}/${passed} AUTHORITY TESTS PASSED!`);
+test('Regression: g2-g3 defended by f2 & h2 NEVER reports Qxg3?? as Black refutation', () => {
+  const fen = 'rnb1kbnr/ppqppppp/8/2p5/4P3/3P4/PPP2PPP/RNBQKBNR w KQkq - 1 3';
+  const a = bot.analyzeAttemptedMove(fen, 'g2', 'g3');
+  assert.strictEqual(a.legal, true);
+  assert.notStrictEqual(a.blackRefutation?.san, 'Qxg3', 'Horizon bug regression: Black Queen would not suicide on defended g3!');
+  assert.ok(a.cpLoss < 120, `Expected playable g3 (<120cp loss), got ${a.cpLoss}`);
+});
+
+console.log(`ALL ${passed}/${passed} AUTHORITY & TACTICS TESTS PASSED!`);

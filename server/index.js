@@ -656,7 +656,7 @@ app.post('/api/resolve-veto', (req, res) => {
  * Chat / Negotiate / Ask Council for Hint
  */
 app.post('/api/chat', async (req, res) => {
-  const { roomId = 'default', message = '', isHintRequest = false, apiKey = '' } = req.body || {};
+  const { roomId = 'default', message = '', replyTo = null, isHintRequest = false, apiKey = '' } = req.body || {};
   const room = getRoom(roomId);
   const text = isHintRequest
     ? 'Штаб, разбираем позицию! Что сейчас грозит, какой наш план и куда лучше сходить?'
@@ -664,11 +664,24 @@ app.post('/api/chat', async (req, res) => {
 
   if (!text) return res.status(400).json({ error: 'Пустое сообщение' });
 
+  let cleanReplyTo = null;
+  if (replyTo && typeof replyTo === 'object' && replyTo.text) {
+    cleanReplyTo = {
+      id: replyTo.id || null,
+      sender: String(replyTo.sender || 'Штаб').slice(0, 60),
+      piece: replyTo.piece || null,
+      square: replyTo.square || null,
+      color: replyTo.color || '#eab308',
+      text: String(replyTo.text).trim().slice(0, 280)
+    };
+  }
+
   appendChat(room, {
     sender: 'Капитан',
     emoji: '👤',
     color: '#e2e8f0',
     kind: 'player',
+    replyTo: cleanReplyTo,
     text
   });
 
@@ -680,6 +693,7 @@ app.post('/api/chat', async (req, res) => {
     fen: room.chess.fen(),
     pgn: room.chess.pgn(),
     userMessage: text,
+    replyTo: cleanReplyTo,
     pendingVeto: room.pendingVeto,
     positionAnalysis: posAnalysis,
     mode: room.mode,
@@ -779,7 +793,10 @@ app.get('/api/export', (req, res) => {
     '```',
     '',
     '## Диалог с фигурами',
-    ...room.chat.map((m) => `- **${m.sender}**: ${m.text}${m.lesson ? ` *(Урок: ${m.lesson})*` : ''}`)
+    ...room.chat.map((m) => {
+      const q = m.replyTo?.text ? ` *(ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
+      return `- **${m.sender}**${q}: ${m.text}${m.lesson ? ` *(Урок: ${m.lesson})*` : ''}`;
+    })
   ];
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
   res.send(lines.join('\n'));
@@ -800,7 +817,7 @@ function getLanIps() {
 
 if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n♟️  LivingChess v1.2.0 ("Совет Фигур") запущен!`);
+    console.log(`\n♟️  LivingChess v1.2.1 ("Совет Фигур") запущен!`);
     console.log(`   Desktop: http://localhost:${PORT}`);
     for (const ip of getLanIps()) {
       console.log(`   Mobile (${ip.name}): http://${ip.address}:${PORT}`);

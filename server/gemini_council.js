@@ -388,10 +388,17 @@ ${eyesBlock}
     if (!isGuardrail && analysis.whiteMatesNow) {
       verdict = 'approve';
     }
-    // In eyes mode, enforce hard veto on mate-in-1 blunders and enforce tighter veto in Takeover phase
+    // In eyes mode, enforce honest two-sided tactical bounds:
+    // 1. NEVER throw a false-positive VETO on a good/excellent move!
+    // 2. NEVER let a mate-in-1 blunder or huge veto_zone blunder slip through!
     if (!isGuardrail && perception === 'eyes') {
-      if (analysis.blackCheckmateIn1) verdict = 'veto';
-      else if (band === 'veto_zone' && verdict === 'approve' && analysis.cpLoss >= phase.vetoThresholdCp + 40) {
+      if (analysis.blackCheckmateIn1) {
+        verdict = 'veto';
+      } else if (band === 'excellent' || band === 'good') {
+        verdict = 'approve';
+      } else if (band === 'warn_zone' && verdict === 'veto') {
+        verdict = 'warn';
+      } else if (band === 'veto_zone' && verdict === 'approve' && analysis.cpLoss >= phase.vetoThresholdCp + 40) {
         verdict = 'veto';
       }
     }
@@ -455,6 +462,7 @@ async function chatWithCouncil({
   fen,
   pgn,
   userMessage,
+  replyTo = null,
   pendingVeto = null,
   positionAnalysis = null,
   mode = 'coop',
@@ -494,11 +502,13 @@ ${
     ? `СЕЙЧАС ИДЁТ СПОР ПО ВЕТО!
 Фигура (${pendingVeto.speakerLabel}) только что отказалась делать ход ${pendingVeto.attemptedSan} (${pendingVeto.from}->${pendingVeto.to}), предложив вместо этого ${pendingVeto.suggestedSan || 'другой вариант'}.
 Игрок отвечает в чат, чтобы убедить фигуру, спросить «почему?» или поторговаться.
-- Если игрок привёл разумный план, объяснил жертву, или осознанно говорит «я вижу риск, всё равно хочу попробовать эту авантюру / учусь» (и там НЕТ мгновенного мата в 1 ход нашему королю!) — можешь уступить ("yieldVeto": true) с живой реакцией («Чёрт с тобой, Капитан, смело — иду, но если меня съедят, я тебе это припомню!»).
+- Если игрок привёл разумный план, объяснил жертву, или осознанно говорит «я вижу риск, всё равно хочу попробовать эту авантюру / учусь» (и там НЕТ мгновенного мата в 1 ход нашему королю!) — можешь уступить ("yieldVeto": true) с живой реакцией («Чёрт с тобой, Капитан, смело — иду, но проверим через пару ходов!»).
+- ВАЖНО ПРО ЧЕСТНОСТЬ: если Капитан по делу поймала фигуру на ерунде или тактической ошибке (например, клетка на самом деле надёжно защищена, и вражеский ферзь НЕ станет меняться на пешку!) — НЕ выкручивайся и НЕ неси чушь про «выгодный размен ферзя на пешку»! Признай косяк с юмором, извинись по-товарищески и сразу уступи ("yieldVeto": true)!
 - Если игрок просто спрашивает «почему?» или просит объяснить подробнее — объясни наглядно и держи вето ("yieldVeto": false), чтобы она сама решила: принять твой ход или продолжить спор.
 - Если там мат нашему королю в 1 ход — держись насмерть ("yieldVeto": false) и объясни угрозу.`
-    : `Игрок обращается к Военному Совету (просит подсказку, спрашивает план, болтает или троллит фигуры).
-Помоги ей понять позицию просто и азартно: укажи 1–2 конкретных легальных хода (главный в suggestedSan), объясни идею (центр, развитие, вилка, рокировка, защита) в характере живых фигур!`
+    : `Игрок обращается к Военному Совету (просит подсказку, спорит с конкретной фигурой, спрашивает план или троллит).
+${replyTo ? `Игрок ОТВЕЧАЕТ НА КОНКРЕТНУЮ ЦИТАТУ от «${replyTo.sender}» — пусть первой отвечает именно эта фигура (или её сосед, если хочет подколоть)!` : ''}
+Помоги ей понять позицию честно, просто и азартно: если раньше кто-то из фигур сморозил глупость — признай с юмором! Укажи 1–2 конкретных легальных хода (главный в suggestedSan), объясни идею в характере живых фигур!`
 }
 
 ФОРМАТ ОТВЕТА — СТРОГО JSON:
@@ -522,6 +532,12 @@ ${
 - Сильнейшие легальные ходы белых: ${positionAnalysis.topCandidates?.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`
     : '';
 
+  const replyBlock = replyTo
+    ? `ПРЯМАЯ ЦИТАТА, НА КОТОРУЮ ОТВЕЧАЕТ КАПИТАН (держи её в главном фокусе!):
+Автор цитаты: ${replyTo.sender}${replyTo.square ? ` (${replyTo.square})` : ''}
+Текст цитаты: «${replyTo.text}»`
+    : '';
+
   const userPrompt = `ТЕКУЩАЯ ДОСКА:
 ${getAsciiBoard(fen)}
 FEN: ${fen}
@@ -530,7 +546,8 @@ PGN: ${pgn || '(начало)'}
 Легальные ходы белых: ${legalSans.join(', ')}
 ${posInfo}
 ${pendingVeto ? `ОСПОРЕННЫЙ ХОД: ${pendingVeto.attemptedSan} (${pendingVeto.from}->${pendingVeto.to}), потеря ≈ ${(pendingVeto.cpLoss / 100).toFixed(2)} п., угроза чёрных: ${pendingVeto.threatSan || 'нет'}, мат в 1: ${pendingVeto.isMateBlunder ? 'ДА' : 'нет'}` : ''}
-Недавний чат: ${recentChat.slice(-5).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
+${replyBlock}
+Недавний чат: ${recentChat.slice(-6).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
 
 СООБЩЕНИЕ КАПИТАНА: "${userMessage}"
 
