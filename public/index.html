@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#121110" />
+  <title>Живые Шахматы — Совет Фигур</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">♖</span>
+        <div class="brand-text">
+          <h1>Живые Шахматы</h1>
+          <span class="subtitle" id="headerSubtitle">Кооп с 16 фигурами · Gemini + 0-токен бот</span>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="trust-pill" title="Доверие армии к Капитану">
+          <span class="trust-label">Доверие</span>
+          <div class="trust-bar"><div class="trust-fill" id="trustFill" style="width: 75%"></div></div>
+          <span class="trust-val" id="trustVal">75</span>
+        </div>
+
+        <button class="icon-btn" id="btnSound" title="Звук" aria-label="Звук">🔊</button>
+        <button class="icon-btn" id="btnSettings" title="Настройки" aria-label="Настройки">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Quick Mode Bar -->
+    <div class="mode-strip" role="tablist" aria-label="Режим выравнивания фигур">
+      <button class="mode-pill active" data-mode="coop">⚔️ Живой Кооп</button>
+      <button class="mode-pill" data-mode="guardrail">🛡️ Полицай (Omni)</button>
+      <button class="mode-pill" data-mode="deadwood">🪵 Мёртвое Дерево</button>
+    </div>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left: Chess Board Column -->
+      <section class="board-column">
+        <!-- Opponent Bar (Black - 0 tokens local engine) -->
+        <div class="player-bar opponent-bar">
+          <div class="player-info">
+            <span class="dot dot-black"></span>
+            <span class="player-name" id="blackName">Чёрные · Клубный (~1200)</span>
+            <span class="zero-tok-badge">0 токенов</span>
+          </div>
+          <div class="captured-row" id="capturedByBlack"></div>
+        </div>
+
+        <!-- Live Floating Speech Strip (always visible next to board, especially on phone!) -->
+        <div class="board-banner" id="boardBanner">
+          <div class="banner-avatar" id="bannerAvatar">♖</div>
+          <div class="banner-body">
+            <div class="banner-head">
+              <strong id="bannerSpeaker">Ладья a1</strong>
+              <span class="banner-tag" id="bannerTag">Совет</span>
+            </div>
+            <p id="bannerText">Двигай первую фигуру, Капитан — мы на одной стороне доски.</p>
+          </div>
+        </div>
+
+        <!-- Chess Board Container -->
+        <div class="board-frame">
+          <div class="board-wrapper" id="boardWrapper">
+            <div class="chess-board" id="chessBoard" aria-label="Шахматная доска"></div>
+            <svg class="arrow-layer" id="arrowLayer" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            <div class="thinking-overlay hidden" id="thinkingOverlay">
+              <div class="spinner"></div>
+              <span id="thinkingText">Фигуры совещаются…</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Veto Decision Bar (pops up right beneath board on Veto!) -->
+        <div class="veto-panel hidden" id="vetoPanel">
+          <div class="veto-header">
+            <span class="veto-badge">✋ ВЕТО ФИГУРЫ</span>
+            <span class="veto-meta" id="vetoMeta">Отказ от хода</span>
+          </div>
+          <div class="veto-lesson hidden" id="vetoLesson"></div>
+          <div class="veto-actions">
+            <button class="btn btn-accept" id="btnAcceptVeto">✓ Принять совет</button>
+            <button class="btn btn-argue" id="btnArgueVeto">💬 Поспорить</button>
+            <button class="btn btn-override" id="btnOverrideVeto">⚡ Force Override</button>
+            <button class="btn btn-ghost" id="btnCancelVeto" title="Выбрать другой ход">✕</button>
+          </div>
+        </div>
+
+        <!-- Player Bar (White - Captain + Living Army) -->
+        <div class="player-bar white-bar">
+          <div class="player-info">
+            <span class="dot dot-white"></span>
+            <span class="player-name">Белые · Капитан + Совет</span>
+            <span class="turn-pill" id="turnPill">Твой ход</span>
+          </div>
+          <div class="captured-row" id="capturedByWhite"></div>
+        </div>
+
+        <!-- Quick Tactical Action Row -->
+        <div class="action-row">
+          <button class="btn btn-secondary" id="btnHint">💡 Спросить совет</button>
+          <button class="btn btn-secondary" id="btnUndo">⏪ Откат</button>
+          <button class="btn btn-secondary" id="btnNewGame">🔄 Новая</button>
+          <button class="btn btn-ghost" id="btnExport" title="Скачать PGN и диалог в Markdown">📄 Лог</button>
+        </div>
+      </section>
+
+      <!-- Right: War Room Chat & Stats Column -->
+      <aside class="council-column">
+        <div class="council-header">
+          <div>
+            <h2>Военный Совет</h2>
+            <span class="council-sub" id="modelBadge">Gemini 3 Flash · Зрячий мозг</span>
+          </div>
+          <div class="mini-stats" id="miniStats" title="Вето / Оверрайды / Токены">
+            <span>✋ <b id="statVeto">0</b></span>
+            <span>⚡ <b id="statOver">0</b></span>
+            <span>🪙 <b id="statTok">0</b></span>
+          </div>
+        </div>
+
+        <div class="chat-feed" id="chatFeed"></div>
+
+        <!-- Quick Argument Chips -->
+        <div class="quick-chips" id="quickChips">
+          <button class="chip" data-msg="Какой у нас сейчас лучший план и почему?">Какой план?</button>
+          <button class="chip" data-msg="Объясни проще, чем именно плох мой ход?">Почему плохо?</button>
+          <button class="chip" data-msg="Я вижу риск, это жертва ради атаки — доверься и иди!">Это жертва, иди!</button>
+          <button class="chip" data-msg="Чёрные чем-нибудь грозят прямо сейчас?">Что грозит?</button>
+        </div>
+
+        <form class="chat-form" id="chatForm">
+          <input
+            type="text"
+            id="chatInput"
+            placeholder="Поспорить с фигурой или спросить совет…"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-primary" id="btnSend">Отправить</button>
+        </form>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Pawn Promotion Modal -->
+  <div class="modal-backdrop hidden" id="promoModal">
+    <div class="modal-card promo-card">
+      <h3>Пешка дошла до короны!</h3>
+      <p>В кого превращаем?</p>
+      <div class="promo-choices" id="promoChoices">
+        <button class="promo-btn" data-promo="q">♕<span>Ферзь</span></button>
+        <button class="promo-btn" data-promo="r">♖<span>Ладья</span></button>
+        <button class="promo-btn" data-promo="b">♗<span>Слон</span></button>
+        <button class="promo-btn" data-promo="n">♘<span>Конь</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card settings-card">
+      <div class="modal-head">
+        <h3>Настройки партии</h3>
+        <button class="icon-btn" id="btnCloseSettings">✕</button>
+      </div>
+
+      <div class="field">
+        <label for="selBotLevel">Противник за чёрных (локальный бот, 0 токенов)</label>
+        <select id="selBotLevel"></select>
+      </div>
+
+      <div class="field">
+        <label for="selModel">Модель Gemini для Совета Фигур</label>
+        <select id="selModel"></select>
+      </div>
+
+      <div class="field">
+        <label for="selPerception">Восприятие доски у фигур</label>
+        <select id="selPerception">
+          <option value="eyes">Зрячий мозг (точные факты + Gemini, 0 галлюцинаций)</option>
+          <option value="pure">Чистый LLM (только FEN/доска, режим бенчмарка)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="inpApiKey">Свой Gemini API Key (необязательно)</label>
+        <input type="password" id="inpApiKey" placeholder="Оставь пустым — работает бесплатный ключ сервера" />
+        <small id="keyStatusHint" class="hint-text">Проверяем ключ сервера…</small>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnSaveSettings">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over Modal -->
+  <div class="modal-backdrop hidden" id="gameOverModal">
+    <div class="modal-card gameover-card">
+      <h3 id="gameOverTitle">Партия завершена</h3>
+      <p id="gameOverText"></p>
+      <div class="gameover-stats" id="gameOverStats"></div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnGameOverExport">📄 Скачать лог</button>
+        <button class="btn btn-primary" id="btnGameOverNew">🔄 Новая партия</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/pieces.js"></script>
+  <script src="/sound.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
