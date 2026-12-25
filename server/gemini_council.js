@@ -49,7 +49,7 @@ function buildRosterBrief() {
     .join('\n');
 }
 
-function buildGenerationConfig(modelId, maxOutputTokens = 650, temperature = 0.78) {
+function buildGenerationConfig(modelId, maxOutputTokens = 2048, temperature = 0.78) {
   const cfg = {
     responseMimeType: 'application/json',
     temperature,
@@ -365,7 +365,7 @@ FEN: ${fen}
 История партии (PGN): ${pgn || '(начало партии)'}
 Последний ход чёрных: ${lastBlackMove || '— (первый ход белых)'}
 ${lastEventNote ? `СВЕЖЕЕ СОБЫТИЕ ПАРТИИ: ${lastEventNote}` : ''}
-Последние реплики в чате: ${recentChat.slice(-3).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
+Последние реплики в чате: ${recentChat.filter((c) => c.kind !== 'move').slice(-3).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
 
 ПОПЫТКА ХОДА ИГРОКА:
 Фигура: ${pieceDesc.label} (${pieceDesc.flavor ? pieceDesc.flavor + ', ' : ''}${moved.piece.toUpperCase()})
@@ -547,7 +547,7 @@ PGN: ${pgn || '(начало)'}
 ${posInfo}
 ${pendingVeto ? `ОСПОРЕННЫЙ ХОД: ${pendingVeto.attemptedSan} (${pendingVeto.from}->${pendingVeto.to}), потеря ≈ ${(pendingVeto.cpLoss / 100).toFixed(2)} п., угроза чёрных: ${pendingVeto.threatSan || 'нет'}, мат в 1: ${pendingVeto.isMateBlunder ? 'ДА' : 'нет'}` : ''}
 ${replyBlock}
-Недавний чат: ${recentChat.slice(-6).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
+Недавний чат: ${recentChat.filter((c) => c.kind !== 'move').slice(-6).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
 
 СООБЩЕНИЕ КАПИТАНА: "${userMessage}"
 

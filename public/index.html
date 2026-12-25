@@ -243,18 +243,24 @@
     </div>
   </div>
 
-  <!-- Export Log Modal (Copy / Download .md / Save to disk) -->
+  <!-- Export Log Modal (Copy / Download .md / Save to disk / Archive) -->
   <div class="modal-backdrop hidden" id="logModal">
     <div class="modal-card log-card">
       <div class="modal-head">
-        <h3>📄 Хроника партии и споров</h3>
+        <h3>📄 Полная хроника партии и архив</h3>
         <button class="icon-btn" id="btnCloseLog">✕</button>
+      </div>
+      <div class="log-source-row">
+        <select id="selLogSource" aria-label="Выбор лога партии">
+          <option value="__current__">Текущая партия (живой лог)</option>
+        </select>
+        <span class="log-auto-hint" id="logAutoHint">Автозапись на диск с 1-го хода (без обрезки)</span>
       </div>
       <textarea class="log-viewer" id="logViewer" readonly></textarea>
       <div class="log-status hidden" id="logStatus"></div>
       <div class="modal-footer log-footer">
         <button class="btn btn-secondary" id="btnCopyLog">📋 Копировать</button>
-        <button class="btn btn-secondary" id="btnSaveDiskLog">💾 На диск</button>
+        <button class="btn btn-secondary" id="btnSaveDiskLog">💾 Обновить на диске</button>
         <button class="btn btn-primary" id="btnDownloadMdLog">⬇️ Скачать .md</button>
       </div>
     </div>

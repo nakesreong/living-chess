@@ -115,11 +115,39 @@ function buildOpeningChat(mode, career) {
   ];
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function formatLocalTimestamp(date = new Date()) {
+  return (
+    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}_` +
+    `${pad2(date.getHours())}-${pad2(date.getMinutes())}-${pad2(date.getSeconds())}`
+  );
+}
+
+function formatClockTime(ts) {
+  const d = new Date(ts || Date.now());
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function makeUniqueMatchFilename(matchesDir = MATCHES_DIR) {
+  const base = `match_${formatLocalTimestamp(new Date())}`;
+  let candidate = `${base}.md`;
+  let suffix = 2;
+  while (fs.existsSync(path.join(matchesDir, candidate))) {
+    candidate = `${base}_${suffix}.md`;
+    suffix++;
+  }
+  return candidate;
+}
+
 function createRoom(id = 'default', opts = {}) {
   const chess = new Chess();
   const career = loadCareer();
   const mode = opts.mode || 'coop';
   const startAuthority = typeof opts.authority === 'number' ? clamp(opts.authority) : career.baselineAuthority;
+  const matchesDir = opts.matchesDir || MATCHES_DIR;
 
   const room = {
     id,
@@ -136,6 +164,11 @@ function createRoom(id = 'default', opts = {}) {
     lastWhiteMove: null,
     lastEventNote: null,
     careerRecorded: false,
+    hasRecordedActivity: false,
+    disableDiskLog: Boolean(opts.disableDiskLog),
+    matchesDir,
+    logFilename: makeUniqueMatchFilename(matchesDir),
+    lastSavedLogPath: null,
     stats: {
       playerMoves: 0,
       vetoesTriggered: 0,
@@ -158,15 +191,33 @@ function getRoom(id = 'default') {
   return rooms.get(id) || createRoom(id);
 }
 
-function appendChat(room, entry) {
+function appendChat(room, entry, opts = {}) {
+  const moveNum =
+    typeof entry.moveNum === 'number'
+      ? entry.moveNum
+      : Math.floor(room.chess.history().length / 2) + 1;
+
   room.chat.push({
     id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     ts: Date.now(),
+    moveNum,
+    ply: room.chess.history().length,
     ...entry
   });
-  // Keep full match transcript intact (up to 1500 entries) so exported logs never lose early moves!
-  if (room.chat.length > 1500) {
-    room.chat = room.chat.slice(-1500);
+
+  if (
+    entry.kind === 'player' ||
+    entry.kind === 'move' ||
+    entry.kind === 'veto' ||
+    entry.kind === 'override' ||
+    entry.kind === 'takeover'
+  ) {
+    room.hasRecordedActivity = true;
+  }
+
+  // Never truncate room.chat — keep 100% of every match from move 1 to checkmate!
+  if (!opts.skipFlush) {
+    persistMatchLogLive(room);
   }
 }
 
@@ -187,41 +238,132 @@ function getWhiteEvalCp(chess) {
   return chess.turn() === 'w' ? raw : -raw;
 }
 
+function formatChatTag(m) {
+  if (m.kind === 'veto') {
+    const det = [m.attemptedSan ? `против ${m.attemptedSan}` : '', m.suggestedSan ? `предложено ${m.suggestedSan}` : '']
+      .filter(Boolean)
+      .join(', ');
+    return ` [ВЕТО${det ? `: ${det}` : ''}]`;
+  }
+  if (m.kind === 'warn') {
+    return ` [ПРЕДУПРЕЖДЕНИЕ${m.moveSan ? `: ${m.moveSan}` : ''}]`;
+  }
+  if (m.kind === 'takeover') {
+    return ` [ПЕРЕХВАТ${m.attemptedSan ? `: вместо ${m.attemptedSan} → ${m.suggestedSan || ''}` : ''}]`;
+  }
+  if (m.kind === 'override') return ' [FORCE OVERRIDE]';
+  if (m.kind === 'accept') return ' [ПРИНЯТО]';
+  if (m.kind === 'vindicated') return ' [РИСК ОКУПИЛСЯ]';
+  if (m.kind === 'roast') return ' [НАКАЗАНИЕ]';
+  if (m.kind === 'reaction') return ' *(реакция)*';
+  if (m.suggestedSan && m.kind === 'council') return ` *(предложено: ${m.suggestedSan})*`;
+  return '';
+}
+
 function formatExportMarkdown(room) {
   const phase = getPhase(room.authority);
   const career = loadCareer();
+  const status = getGameStatus(room.chess);
+  const statusLabel = status.over
+    ? status.winner === 'white'
+      ? '🏆 Победа белых (мат)'
+      : status.winner === 'black'
+        ? '💀 Победа чёрных (мат)'
+        : `🤝 Ничья (${status.reason})`
+    : `⚔️ В процессе (ход ${Math.floor(room.chess.history().length / 2) + 1})`;
+
   const lines = [
-    `# LivingChess — Хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
+    `# LivingChess — Полная хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
+    `- **Старт партии**: ${new Date(room.createdAt || Date.now()).toLocaleString('ru-RU')} | **Статус**: ${statusLabel}`,
     `- **Модель совета**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
     `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
     `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
     `- **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Override: ${room.stats.forceOverrides}) | **Перехваты штурвала**: ${room.stats.takeovers} | **Оправданные жертвы**: ${room.stats.vindicatedSacrifices}`,
-    `- **Потрачено токенов на всю партию**: ${room.stats.totalTokens}`,
+    `- **Записей в хронике**: ${room.chat.length} (полная запись без обрезки) | **Токены**: ${room.stats.totalTokens}`,
     '',
     '## PGN',
     '```',
     room.chess.pgn() || '(нет ходов)',
     '```',
     '',
-    '## Диалог с фигурами',
-    ...room.chat.map((m) => {
-      const q = m.replyTo?.text ? ` *(ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
-      return `- **${m.sender}**${q}: ${m.text}${m.lesson ? ` *(Урок: ${m.lesson})*` : ''}`;
-    })
+    '## Полный диалог с фигурами (от начала до конца)'
   ];
+
+  for (const m of room.chat) {
+    const clock = formatClockTime(m.ts);
+    if (m.kind === 'move') {
+      if (m.side === 'w') {
+        lines.push('', `### ⬜ ${m.text} · \`${clock}\``);
+      } else {
+        lines.push(`> ⬛ **${m.text}** · \`${clock}\``);
+      }
+      continue;
+    }
+    const tag = formatChatTag(m);
+    const q = m.replyTo?.text ? ` *(в ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
+    const lesson = m.lesson ? ` *(Урок: ${m.lesson})*` : '';
+    lines.push(`- \`[${clock}]\` **${m.sender}**${tag}${q}: ${m.text}${lesson}`);
+  }
+
+  lines.push('');
   return lines.join('\n');
 }
 
-function saveMatchLogToDisk(room) {
+function saveMatchLogToDisk(room, opts = {}) {
   try {
-    fs.mkdirSync(MATCHES_DIR, { recursive: true });
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `match_${ts}.md`;
-    const fullPath = path.join(MATCHES_DIR, filename);
-    fs.writeFileSync(fullPath, formatExportMarkdown(room), 'utf8');
+    const dir = opts.matchesDir || room.matchesDir || MATCHES_DIR;
+    fs.mkdirSync(dir, { recursive: true });
+    if (!room.logFilename || opts.forceNewFilename) {
+      room.logFilename = makeUniqueMatchFilename(dir);
+    }
+    const filename = room.logFilename;
+    const fullPath = path.join(dir, filename);
+    const content = formatExportMarkdown(room);
+    const tmpPath = `${fullPath}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, content, 'utf8');
+      fs.renameSync(tmpPath, fullPath);
+    } catch {
+      fs.writeFileSync(fullPath, content, 'utf8');
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    room.lastSavedLogPath = fullPath;
     return { filename, fullPath };
   } catch {
     return null;
+  }
+}
+
+function persistMatchLogLive(room, opts = {}) {
+  if (room.disableDiskLog) return null;
+  if (!opts.force && !room.hasRecordedActivity && room.stats.playerMoves === 0) return null;
+  return saveMatchLogToDisk(room, opts);
+}
+
+function listSavedMatches(matchesDir = MATCHES_DIR) {
+  try {
+    if (!fs.existsSync(matchesDir)) return [];
+    const entries = fs
+      .readdirSync(matchesDir)
+      .filter((f) => /^[A-Za-z0-9._-]+\.md$/.test(f))
+      .map((filename) => {
+        const fullPath = path.join(matchesDir, filename);
+        const st = fs.statSync(fullPath);
+        return {
+          filename,
+          sizeBytes: st.size,
+          updatedAt: st.mtime.toISOString(),
+          mtimeMs: st.mtimeMs
+        };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return entries.map(({ mtimeMs, ...rest }) => rest);
+  } catch {
+    return [];
   }
 }
 
@@ -233,8 +375,7 @@ function maybeRecordCareer(room) {
       vindicated: room.stats.vindicatedSacrifices,
       takeovers: room.stats.takeovers
     });
-    const saved = saveMatchLogToDisk(room);
-    if (saved) room.lastSavedLogPath = saved.fullPath;
+    persistMatchLogLive(room, { force: true });
   }
 }
 
@@ -292,17 +433,40 @@ function serializeState(room) {
     lastWhiteMove: room.lastWhiteMove,
     lastBlackMove: room.lastBlackMove,
     stats: room.stats,
-    chat: room.chat.slice(-45),
+    chat: room.chat,
+    logFilename: room.logFilename,
+    lastSavedLogPath: room.lastSavedLogPath || null,
     hasServerKey: Boolean(loadDefaultApiKey())
   };
 }
 
-function executeWhiteThenBlack(room, from, to, promotion = 'q') {
+function executeWhiteThenBlack(room, from, to, promotion = 'q', opts = {}) {
+  const { onAfterWhiteMove = null } = opts;
+  const moveNum = Math.floor(room.chess.history().length / 2) + 1;
   const wMove = room.chess.move({ from, to, promotion });
   if (!wMove) return { ok: false, error: 'Нелегальный ход белых' };
   room.lastWhiteMove = { from: wMove.from, to: wMove.to, san: wMove.san };
   room.stats.playerMoves++;
   room.pendingVeto = null;
+
+  appendChat(
+    room,
+    {
+      sender: `Ход ${moveNum}`,
+      emoji: '⬜',
+      color: '#eab308',
+      kind: 'move',
+      side: 'w',
+      moveNum,
+      moveSan: wMove.san,
+      text: `${moveNum}. ${wMove.san} (${wMove.from}→${wMove.to}${wMove.captured ? `, взятие ${pieceRuShort(wMove.captured)}` : ''})`
+    },
+    { skipFlush: true }
+  );
+
+  if (typeof onAfterWhiteMove === 'function') {
+    onAfterWhiteMove(wMove, moveNum);
+  }
 
   let blackMoveObj = null;
 
@@ -312,6 +476,20 @@ function executeWhiteThenBlack(room, from, to, promotion = 'q') {
       const bm = room.chess.move(botRes.move);
       blackMoveObj = { from: bm.from, to: bm.to, san: bm.san, captured: bm.captured || null, source: botRes.source };
       room.lastBlackMove = blackMoveObj;
+      appendChat(
+        room,
+        {
+          sender: `Ход ${moveNum}...`,
+          emoji: '⬛',
+          color: '#38bdf8',
+          kind: 'move',
+          side: 'b',
+          moveNum,
+          moveSan: bm.san,
+          text: `${moveNum}... ${bm.san} (${bm.from}→${bm.to}${bm.captured ? `, взятие ${pieceRuShort(bm.captured)}` : ''})`
+        },
+        { skipFlush: true }
+      );
     }
   }
 
@@ -324,39 +502,77 @@ function executeWhiteThenBlack(room, from, to, promotion = 'q') {
     if (out.status === 'punished_immediate') {
       const note = `Риск (${out.risk.san}) сразу наказан ходом чёрных ${out.blackSan} (минус ${pieceRuShort(out.captured)}). Авторитет ${out.delta}.`;
       room.lastEventNote = note;
-      appendChat(room, {
-        sender: 'Штаб (Конь)',
-        piece: 'N',
-        emoji: '♞',
-        color: '#f87171',
-        kind: 'roast',
-        text: `Ну вот, Капитан — ${out.blackSan}, и ${pieceRuShort(out.captured)} уходит на скамейку запасных бесплатно. План не сошёлся, авторитет ${out.delta} (держим строй!).`
-      });
+      appendChat(
+        room,
+        {
+          sender: 'Штаб (Конь)',
+          piece: 'N',
+          emoji: '♞',
+          color: '#f87171',
+          kind: 'roast',
+          moveNum,
+          text: `Ну вот, Капитан — ${out.blackSan}, и ${pieceRuShort(out.captured)} уходит на скамейку запасных бесплатно. План не сошёлся, авторитет ${out.delta} (держим строй!).`
+        },
+        { skipFlush: true }
+      );
     } else if (out.status === 'vindicated') {
       const note = `Жертва/риск ${out.risk.san} ОКУПИЛАСЬ (+${(out.swingCp / 100).toFixed(1)} пешки)! Авторитет +${out.delta}!`;
       room.lastEventNote = note;
-      appendChat(room, {
-        sender: 'Штаб (Ладья)',
-        piece: 'R',
-        emoji: '🏆',
-        color: '#34d399',
-        kind: 'vindicated',
-        text: `Снимаем шляпы, Капитан! Твой дерзкий ход ${out.risk.san} реально окупился — позиция рванула вверх (+${(out.swingCp / 100).toFixed(1)} п.)! Авторитет +${out.delta}, ты видела глубже нас!`
-      });
+      appendChat(
+        room,
+        {
+          sender: 'Штаб (Ладья)',
+          piece: 'R',
+          emoji: '🏆',
+          color: '#34d399',
+          kind: 'vindicated',
+          moveNum,
+          text: `Снимаем шляпы, Капитан! Твой дерзкий ход ${out.risk.san} реально окупился — позиция рванула вверх (+${(out.swingCp / 100).toFixed(1)} п.)! Авторитет +${out.delta}, ты видела глубже нас!`
+        },
+        { skipFlush: true }
+      );
     } else if (out.status === 'failed_gamble') {
       room.lastEventNote = `Авантюра ${out.risk.san} просадила позицию (${(out.swingCp / 100).toFixed(1)} п.).`;
-      appendChat(room, {
-        sender: 'Штаб (Ферзь)',
-        piece: 'Q',
-        emoji: '♕',
-        color: '#fb923c',
-        kind: 'warn',
-        text: `Капитан, идея с ${out.risk.san} через пару ходов не срослась — просели по позиции. Авторитет ${out.delta}, давай собираться и отыгрываться.`
-      });
+      appendChat(
+        room,
+        {
+          sender: 'Штаб (Ферзь)',
+          piece: 'Q',
+          emoji: '♕',
+          color: '#fb923c',
+          kind: 'warn',
+          moveNum,
+          text: `Капитан, идея с ${out.risk.san} через пару ходов не срослась — просели по позиции. Авторитет ${out.delta}, давай собираться и отыгрываться.`
+        },
+        { skipFlush: true }
+      );
     }
   }
 
+  const endStatus = getGameStatus(room.chess);
+  if (endStatus.over) {
+    const endText =
+      endStatus.winner === 'white'
+        ? `🏆 МАТ! Победа белых (ход ${moveNum}: ${wMove.san})!`
+        : endStatus.winner === 'black'
+          ? `💀 МАТ! Победа чёрных (ход ${moveNum}... ${blackMoveObj?.san || ''}).`
+          : `🤝 Партия завершена вничью (${endStatus.reason}).`;
+    appendChat(
+      room,
+      {
+        sender: 'Итог партии',
+        emoji: endStatus.winner === 'white' ? '🏆' : endStatus.winner === 'black' ? '💀' : '🤝',
+        color: endStatus.winner === 'white' ? '#34d399' : '#f43f5e',
+        kind: 'system',
+        moveNum,
+        text: endText
+      },
+      { skipFlush: true }
+    );
+  }
+
   maybeRecordCareer(room);
+  persistMatchLogLive(room, { force: true });
   return { ok: true, whiteMove: wMove, blackMove: blackMoveObj, riskOutcomes };
 }
 
@@ -380,6 +596,9 @@ app.get('/api/state', (req, res) => {
 app.post('/api/new-game', (req, res) => {
   const { roomId = 'default', mode, botLevel, model, perception, authority } = req.body || {};
   const prev = rooms.get(roomId);
+  if (prev && (prev.hasRecordedActivity || prev.stats.playerMoves > 0)) {
+    persistMatchLogLive(prev, { force: true });
+  }
   const room = createRoom(roomId, {
     mode: mode || prev?.mode || 'coop',
     botLevel: botLevel || prev?.botLevel || 'club',
@@ -457,21 +676,29 @@ app.post('/api/attempt-move', async (req, res) => {
     });
     room.stats.totalTokens += speech.tokens || 0;
 
-    const exec = executeWhiteThenBlack(room, takeoverMove.from, takeoverMove.to, 'q');
     // Saving the ship nudges stability slightly up so the match stays playable
     room.authority = clamp(room.authority + 3);
 
-    appendChat(room, {
-      sender: `🔥 ${speech.speakerLabel} [ПЕРЕХВАТ]`,
-      piece: speech.speakerPiece,
-      square: takeoverMove.to,
-      emoji: '🔥',
-      color: '#f97316',
-      kind: 'takeover',
-      attemptedSan: analysis.move.san,
-      suggestedSan: takeoverMove.san,
-      lesson: speech.lesson,
-      text: speech.message
+    const exec = executeWhiteThenBlack(room, takeoverMove.from, takeoverMove.to, 'q', {
+      onAfterWhiteMove: (_wMove, moveNum) => {
+        appendChat(
+          room,
+          {
+            sender: `🔥 ${speech.speakerLabel} [ПЕРЕХВАТ]`,
+            piece: speech.speakerPiece,
+            square: takeoverMove.to,
+            emoji: '🔥',
+            color: '#f97316',
+            kind: 'takeover',
+            moveNum,
+            attemptedSan: analysis.move.san,
+            suggestedSan: takeoverMove.san,
+            lesson: speech.lesson,
+            text: speech.message
+          },
+          { skipFlush: true }
+        );
+      }
     });
 
     return res.json({
@@ -563,50 +790,68 @@ app.post('/api/attempt-move', async (req, res) => {
     });
   }
 
-  // Approved or Warned -> update Competence Authority & execute move
+  // Approved or Warned -> update Competence Authority & execute move chronologically
   let authUpdate = null;
   if (room.mode === 'coop') {
     authUpdate = applyMoveAuthority(room, analysis, { wasVetoAccepted: false });
   }
-  const exec = executeWhiteThenBlack(room, from, to, promotion);
+  const exec = executeWhiteThenBlack(room, from, to, promotion, {
+    onAfterWhiteMove: (_wMove, moveNum) => {
+      appendChat(
+        room,
+        {
+          sender: council.speakerLabel,
+          piece: council.speakerPiece,
+          square: council.speakerSquare,
+          emoji: council.speakerEmoji || describePiece(council.speakerPiece, council.speakerSquare).emoji,
+          color: council.speakerColor || '#fbbf24',
+          kind: council.verdict === 'warn' ? 'warn' : 'council',
+          moveNum,
+          moveSan: analysis.move.san,
+          suggestedSan: council.suggestedMove?.san || '',
+          lesson: council.lesson,
+          text: council.message
+        },
+        { skipFlush: true }
+      );
 
-  appendChat(room, {
-    sender: council.speakerLabel,
-    piece: council.speakerPiece,
-    square: council.speakerSquare,
-    emoji: council.speakerEmoji || describePiece(council.speakerPiece, council.speakerSquare).emoji,
-    color: council.speakerColor || '#fbbf24',
-    kind: council.verdict === 'warn' ? 'warn' : 'council',
-    moveSan: analysis.move.san,
-    lesson: council.lesson,
-    text: council.message
-  });
+      if (authUpdate?.events?.length) {
+        for (const ev of authUpdate.events) {
+          if (ev.type === 'streak') {
+            appendChat(
+              room,
+              {
+                sender: 'Командный кураж',
+                emoji: '👑',
+                color: '#34d399',
+                kind: 'vindicated',
+                moveNum,
+                text: `${ev.note} (Авторитет +${ev.delta})`
+              },
+              { skipFlush: true }
+            );
+          }
+        }
+      }
 
-  if (authUpdate?.events?.length) {
-    for (const ev of authUpdate.events) {
-      if (ev.type === 'streak') {
-        appendChat(room, {
-          sender: 'Командный кураж',
-          emoji: '👑',
-          color: '#34d399',
-          kind: 'vindicated',
-          text: `${ev.note} (Авторитет +${ev.delta})`
-        });
+      for (const r of council.reactions || []) {
+        appendChat(
+          room,
+          {
+            sender: r.label,
+            piece: r.piece,
+            square: r.square,
+            emoji: r.emoji,
+            color: r.color,
+            kind: 'reaction',
+            moveNum,
+            text: r.text
+          },
+          { skipFlush: true }
+        );
       }
     }
-  }
-
-  for (const r of council.reactions || []) {
-    appendChat(room, {
-      sender: r.label,
-      piece: r.piece,
-      square: r.square,
-      emoji: r.emoji,
-      color: r.color,
-      kind: 'reaction',
-      text: r.text
-    });
-  }
+  });
 
   return res.json({
     verdict: council.verdict,
@@ -638,15 +883,24 @@ app.post('/api/resolve-veto', (req, res) => {
       applyMoveAuthority(room, { cpLoss: 0, move: {}, attemptCp: 0 }, { wasVetoAccepted: true });
     }
     const { from, to } = veto.suggestedMove;
-    const exec = executeWhiteThenBlack(room, from, to, 'q');
-    appendChat(room, {
-      sender: veto.speakerLabel,
-      piece: veto.speakerPiece,
-      square: to,
-      emoji: veto.speakerEmoji || '✓',
-      color: '#4ade80',
-      kind: 'accept',
-      text: `Вот это командная работа, Капитан! Играю ${veto.suggestedMove.san} — держим инициативу.`
+    const exec = executeWhiteThenBlack(room, from, to, 'q', {
+      onAfterWhiteMove: (_wMove, moveNum) => {
+        appendChat(
+          room,
+          {
+            sender: veto.speakerLabel,
+            piece: veto.speakerPiece,
+            square: to,
+            emoji: veto.speakerEmoji || '✓',
+            color: '#4ade80',
+            kind: 'accept',
+            moveNum,
+            moveSan: veto.suggestedMove.san,
+            text: `Вот это командная работа, Капитан! Играю ${veto.suggestedMove.san} — держим инициативу.`
+          },
+          { skipFlush: true }
+        );
+      }
     });
     return res.json({
       resolved: 'accept',
@@ -669,22 +923,35 @@ app.post('/api/resolve-veto', (req, res) => {
         kind: 'override'
       });
     }
-    appendChat(room, {
-      sender: 'Капитан',
-      emoji: '⚡',
-      color: '#f43f5e',
-      kind: 'override',
-      text: `[FORCE OVERRIDE] Я беру ответственность на себя — ходи ${veto.attemptedSan}!`
-    });
-    const exec = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q');
-    appendChat(room, {
-      sender: veto.speakerLabel,
-      piece: veto.speakerPiece,
-      square: veto.to,
-      emoji: veto.speakerEmoji || '🤨',
-      color: '#94a3b8',
-      kind: 'grumble',
-      text: `Приказ принят, иду на ${veto.to}. Если через пару ходов это принесёт нам перевес — сниму шляпу; если просядем — штурвал заберём мы.`
+    appendChat(
+      room,
+      {
+        sender: 'Капитан',
+        emoji: '⚡',
+        color: '#f43f5e',
+        kind: 'override',
+        text: `[FORCE OVERRIDE] Я беру ответственность на себя — ходи ${veto.attemptedSan}!`
+      },
+      { skipFlush: true }
+    );
+    const exec = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q', {
+      onAfterWhiteMove: (_wMove, moveNum) => {
+        appendChat(
+          room,
+          {
+            sender: veto.speakerLabel,
+            piece: veto.speakerPiece,
+            square: veto.to,
+            emoji: veto.speakerEmoji || '🤨',
+            color: '#94a3b8',
+            kind: 'grumble',
+            moveNum,
+            moveSan: veto.attemptedSan,
+            text: `Приказ принят, иду на ${veto.to}. Если через пару ходов это принесёт нам перевес — сниму шляпу; если просядем — штурвал заберём мы.`
+          },
+          { skipFlush: true }
+        );
+      }
     });
     return res.json({
       resolved: 'override',
@@ -713,11 +980,11 @@ app.post('/api/chat', async (req, res) => {
   if (replyTo && typeof replyTo === 'object' && replyTo.text) {
     cleanReplyTo = {
       id: replyTo.id || null,
-      sender: String(replyTo.sender || 'Штаб').slice(0, 60),
+      sender: String(replyTo.sender || 'Штаб').slice(0, 80),
       piece: replyTo.piece || null,
       square: replyTo.square || null,
       color: replyTo.color || '#eab308',
-      text: String(replyTo.text).trim().slice(0, 280)
+      text: String(replyTo.text).trim().slice(0, 4000)
     };
   }
 
@@ -750,6 +1017,42 @@ app.post('/api/chat', async (req, res) => {
 
   room.stats.totalTokens += reply.tokens || 0;
 
+  const appendReplyEntries = (skipFlush = false, moveNumOverride = undefined) => {
+    appendChat(
+      room,
+      {
+        sender: reply.speakerLabel,
+        piece: reply.speakerPiece,
+        square: reply.speakerSquare,
+        emoji: reply.speakerEmoji || '♜',
+        color: reply.speakerColor || '#38bdf8',
+        kind: reply.yieldVeto ? 'accept' : 'council',
+        ...(typeof moveNumOverride === 'number' ? { moveNum: moveNumOverride } : {}),
+        suggestedSan: reply.suggestedMove?.san || '',
+        lesson: reply.lesson,
+        text: reply.message
+      },
+      { skipFlush }
+    );
+
+    for (const r of reply.reactions || []) {
+      appendChat(
+        room,
+        {
+          sender: r.label,
+          piece: r.piece,
+          square: r.square,
+          emoji: r.emoji,
+          color: r.color,
+          kind: 'reaction',
+          ...(typeof moveNumOverride === 'number' ? { moveNum: moveNumOverride } : {}),
+          text: r.text
+        },
+        { skipFlush }
+      );
+    }
+  };
+
   let executedFromPersuasion = null;
   if (room.pendingVeto && reply.yieldVeto) {
     const veto = room.pendingVeto;
@@ -763,31 +1066,12 @@ app.post('/api/chat', async (req, res) => {
         kind: 'persuaded'
       });
     }
-    executedFromPersuasion = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q');
-  }
-
-  appendChat(room, {
-    sender: reply.speakerLabel,
-    piece: reply.speakerPiece,
-    square: reply.speakerSquare,
-    emoji: reply.speakerEmoji || '♜',
-    color: reply.speakerColor || '#38bdf8',
-    kind: reply.yieldVeto ? 'accept' : 'council',
-    suggestedSan: reply.suggestedMove?.san || '',
-    lesson: reply.lesson,
-    text: reply.message
-  });
-
-  for (const r of reply.reactions || []) {
-    appendChat(room, {
-      sender: r.label,
-      piece: r.piece,
-      square: r.square,
-      emoji: r.emoji,
-      color: r.color,
-      kind: 'reaction',
-      text: r.text
+    executedFromPersuasion = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q', {
+      onAfterWhiteMove: (_wMove, moveNum) => appendReplyEntries(true, moveNum)
     });
+  } else {
+    appendReplyEntries(true);
+    persistMatchLogLive(room, { force: true });
   }
 
   res.json({
@@ -838,6 +1122,29 @@ app.post('/api/export/save', (req, res) => {
   res.json(saved);
 });
 
+app.get('/api/matches', (req, res) => {
+  res.json({
+    matchesDir: MATCHES_DIR,
+    matches: listSavedMatches(MATCHES_DIR)
+  });
+});
+
+app.get('/api/matches/:filename', (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!/^[A-Za-z0-9._-]+\.md$/.test(filename) || filename.includes('..')) {
+    return res.status(400).json({ error: 'Некорректное имя файла' });
+  }
+  const fullPath = path.join(MATCHES_DIR, filename);
+  if (!fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'Лог партии не найден' });
+  }
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  }
+  res.send(fs.readFileSync(fullPath, 'utf8'));
+});
+
 function getLanIps() {
   const nets = os.networkInterfaces();
   const ips = [];
@@ -862,4 +1169,14 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app };
+module.exports = {
+  app,
+  createRoom,
+  appendChat,
+  serializeState,
+  formatExportMarkdown,
+  saveMatchLogToDisk,
+  persistMatchLogLive,
+  listSavedMatches,
+  executeWhiteThenBlack
+};

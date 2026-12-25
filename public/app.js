@@ -241,7 +241,7 @@
     const banner = $('boardBanner');
     const veto = state.game.pendingVeto;
     const chat = state.game.chat || [];
-    const latest = [...chat].reverse().find((m) => m.kind !== 'player') || chat[chat.length - 1];
+    const latest = [...chat].reverse().find((m) => m.kind !== 'player' && m.kind !== 'move') || chat[chat.length - 1];
 
     banner.classList.remove('veto', 'warn', 'takeover', 'vindicated');
 
@@ -317,6 +317,14 @@
     const list = state.game.chat || [];
     chatFeed.innerHTML = '';
     for (const m of list) {
+      if (m.kind === 'move') {
+        const pill = document.createElement('div');
+        pill.className = `msg kind-move ${m.side === 'w' ? 'move-white' : 'move-black'}`;
+        pill.textContent = `${m.emoji || ''} ${m.text}`;
+        chatFeed.appendChild(pill);
+        continue;
+      }
+
       const div = document.createElement('div');
       div.className = `msg kind-${m.kind || 'council'}`;
 
@@ -547,18 +555,49 @@
     renderAll();
   }
 
-  async function openLogModal() {
-    const statusEl = $('logStatus');
-    statusEl.classList.add('hidden');
+  async function loadSelectedLog(sourceKey) {
     $('logViewer').value = 'Загружаем хронику партии…';
-    $('logModal').classList.remove('hidden');
     try {
-      const res = await fetch('/api/export');
+      const url = sourceKey === '__current__'
+        ? '/api/export'
+        : `/api/matches/${encodeURIComponent(sourceKey)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const md = await res.text();
       $('logViewer').value = md;
+      $('btnSaveDiskLog').disabled = sourceKey !== '__current__';
     } catch (err) {
       $('logViewer').value = `Ошибка загрузки лога: ${err.message}`;
     }
+  }
+
+  async function openLogModal() {
+    const statusEl = $('logStatus');
+    statusEl.classList.add('hidden');
+    $('logModal').classList.remove('hidden');
+
+    const sel = $('selLogSource');
+    const curFile = state.game?.logFilename || 'текущая партия';
+    $('logAutoHint').textContent = state.game?.lastSavedLogPath
+      ? `✓ Живая автозапись активна: data/matches/${curFile}`
+      : `Автозапись в data/matches/${curFile} стартует с 1-го хода/сообщения`;
+
+    sel.innerHTML = `<option value="__current__">Текущая партия (${curFile})</option>`;
+    try {
+      const data = await api('/api/matches');
+      for (const item of data.matches || []) {
+        if (item.filename === curFile) continue;
+        const kb = (item.sizeBytes / 1024).toFixed(1);
+        const opt = document.createElement('option');
+        opt.value = item.filename;
+        opt.textContent = `Архив: ${item.filename} (${kb} КБ)`;
+        sel.appendChild(opt);
+      }
+    } catch {
+      // Non-fatal if archive listing fails
+    }
+
+    await loadSelectedLog('__current__');
   }
 
   function showLogStatus(msg) {
@@ -620,6 +659,10 @@
   $('btnExport').addEventListener('click', openLogModal);
   $('btnGameOverExport').addEventListener('click', openLogModal);
   $('btnCloseLog').addEventListener('click', () => $('logModal').classList.add('hidden'));
+  $('selLogSource').addEventListener('change', (e) => {
+    $('logStatus').classList.add('hidden');
+    loadSelectedLog(e.target.value);
+  });
 
   $('btnCopyLog').addEventListener('click', async () => {
     const text = $('logViewer').value;
@@ -635,17 +678,19 @@
 
   $('btnDownloadMdLog').addEventListener('click', () => {
     const text = $('logViewer').value;
-    const ts = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const sourceKey = $('selLogSource').value;
+    const fallbackName = state.game?.logFilename || `living-chess-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.md`;
+    const downloadName = sourceKey === '__current__' ? fallbackName : sourceKey;
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `living-chess-${ts}.md`;
+    a.download = downloadName;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showLogStatus(`✓ Файл living-chess-${ts}.md отправлен на скачивание!`);
+    showLogStatus(`✓ Файл ${downloadName} отправлен на скачивание!`);
   });
 
   $('btnSaveDiskLog').addEventListener('click', async () => {

@@ -7,6 +7,7 @@ const path = require('path');
 const fs = require('fs');
 const auth = require('../engine/authority');
 const bot = require('../engine/bot');
+const server = require('../server/index');
 
 let passed = 0;
 function test(name, fn) {
@@ -102,4 +103,75 @@ test('Regression: g2-g3 defended by f2 & h2 NEVER reports Qxg3?? as Black refuta
   assert.ok(a.cpLoss < 120, `Expected playable g3 (<120cp loss), got ${a.cpLoss}`);
 });
 
-console.log(`ALL ${passed}/${passed} AUTHORITY & TACTICS TESTS PASSED!`);
+test('Uncut match logging: 250+ dialogue lines & long quotes are NEVER truncated in state or Markdown', () => {
+  const room = server.createRoom('test-uncut', { disableDiskLog: true });
+  const openingCount = room.chat.length;
+  const longQuote = 'Очень длинная аргументация фигуры с детальным разбором диагонали a2-g8 и связки ферзя, '.repeat(6).trim();
+
+  server.appendChat(room, {
+    sender: 'Пешка e2',
+    kind: 'veto',
+    attemptedSan: 'e4',
+    suggestedSan: 'd4',
+    lesson: 'Держи центр плотно.',
+    text: 'ПЕРВАЯ_РЕПЛИКА_ХОДА_1'
+  });
+
+  for (let i = 1; i <= 250; i++) {
+    server.appendChat(room, {
+      sender: i % 2 === 0 ? 'Капитан' : 'Конь g1',
+      kind: i % 2 === 0 ? 'player' : 'council',
+      replyTo: i === 2 ? { sender: 'Пешка e2', text: longQuote } : null,
+      text: `РЕПЛИКА_${i}_ПОЛНЫЙ_ТЕКСТ`
+    });
+  }
+
+  const serialized = server.serializeState(room);
+  assert.strictEqual(serialized.chat.length, openingCount + 251, 'serializeState must not slice chat');
+  const md = server.formatExportMarkdown(room);
+  assert.ok(md.includes('ПЕРВАЯ_РЕПЛИКА_ХОДА_1'), 'First move dialogue must stay in export');
+  assert.ok(md.includes('[ВЕТО: против e4, предложено d4]'), 'Veto metadata tag must be exported');
+  assert.ok(md.includes(longQuote), 'Long quote must not be truncated at 280 chars');
+  assert.ok(md.includes('РЕПЛИКА_250_ПОЛНЫЙ_ТЕКСТ'), 'Final dialogue must stay in export');
+});
+
+test('Live disk persistence writes start-to-finish chronological moves + speech into one match file', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'living_chess_logs_'));
+  try {
+    const room = server.createRoom('test-live-disk', { matchesDir: tmpDir });
+    // Before any move/chat, no empty junk file should exist
+    assert.strictEqual(server.listSavedMatches(tmpDir).length, 0);
+
+    const exec = server.executeWhiteThenBlack(room, 'e2', 'e4', 'q', {
+      onAfterWhiteMove: () => {
+        server.appendChat(
+          room,
+          {
+            sender: 'Пешка e4',
+            kind: 'council',
+            moveSan: 'e4',
+            text: 'Захватили центр с первого хода!'
+          },
+          { skipFlush: true }
+        );
+      }
+    });
+
+    assert.strictEqual(exec.ok, true);
+    const files = server.listSavedMatches(tmpDir);
+    assert.strictEqual(files.length, 1);
+    assert.strictEqual(files[0].filename, room.logFilename);
+
+    const diskContent = fs.readFileSync(path.join(tmpDir, files[0].filename), 'utf8');
+    const idxWhiteMove = diskContent.indexOf('### ⬜ 1. e4');
+    const idxPieceLine = diskContent.indexOf('Захватили центр с первого хода!');
+    const idxBlackMove = diskContent.indexOf('> ⬛ **1...');
+    assert.ok(idxWhiteMove !== -1, 'White move marker must be written to disk');
+    assert.ok(idxPieceLine > idxWhiteMove, 'White piece line must appear after White move');
+    assert.ok(idxBlackMove > idxPieceLine, 'Black reply marker must appear after White piece line');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+console.log(`ALL ${passed}/${passed} AUTHORITY, TACTICS & LOGGING TESTS PASSED!`);
