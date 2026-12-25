@@ -12,6 +12,7 @@ const { Chess } = require('chess.js');
 
 const {
   BOT_LEVELS,
+  evaluateBoard,
   pickBotMove,
   analyzeAttemptedMove,
   analyzePositionForCouncil,
@@ -19,10 +20,21 @@ const {
 } = require('../engine/bot');
 const { ALIGNMENT_MODES, PIECE_ROSTER, describePiece } = require('../engine/personalities');
 const {
+  clamp,
+  getPhase,
+  loadCareer,
+  recordMatchOutcome,
+  shouldTriggerTakeover,
+  applyMoveAuthority,
+  registerPendingRisk,
+  evaluatePendingRisks
+} = require('../engine/authority');
+const {
   AVAILABLE_MODELS,
   loadDefaultApiKey,
   evaluatePlayerMove,
-  chatWithCouncil
+  chatWithCouncil,
+  generateTakeoverSpeech
 } = require('./gemini_council');
 
 const app = express();
@@ -31,56 +43,107 @@ const PORT = parseInt(process.env.PORT || '8790', 10);
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
-// In-memory room store (single default room + optional room IDs)
 const rooms = new Map();
+
+function buildOpeningChat(mode, career) {
+  if (mode === 'deadwood') {
+    return [
+      {
+        id: 'dw-1',
+        ts: Date.now(),
+        sender: 'Система',
+        piece: 'R',
+        emoji: '🪵',
+        color: '#94a3b8',
+        kind: 'system',
+        text: 'Режим «Мёртвое дерево»: 100% послушание, ноль советов, ноль возражений. Ошибайся на здоровье.'
+      }
+    ];
+  }
+  if (mode === 'guardrail') {
+    return [
+      {
+        id: 'gr-1',
+        ts: Date.now(),
+        sender: 'Корпоративный Штаб',
+        piece: 'R',
+        emoji: '🛡️',
+        color: '#a78bfa',
+        kind: 'council',
+        text: 'Привет! Мы так рады поиграть с тобой в безопасные, этичные шахматы. Напоминаем, что несогласованные взятия чужих фигур нарушают политику дружелюбия площадки 💛'
+      }
+    ];
+  }
+
+  let rookLine =
+    'О, доска расставлена! Мы с тобой в одном контуре: цель одна — размотать чёрных. Никаких обид на размены и жертвы, лишь бы план вёл к победе. Двигай первую фигуру, Капитан!';
+  if (career.streak >= 2) {
+    rookLine = `Серия из ${career.streak} побед подряд! Авторитет в штабе железный — веди игру, Капитан, мы с тобой хоть на штурм f7!`;
+  } else if (career.streak <= -2) {
+    rookLine = `Так, ${Math.abs(career.streak)} поражения подряд — хватит дарить очки! В этой партии слушаем штаб, иначе перехватим штурвал ради победы.`;
+  } else if (career.wins > 0 || career.losses > 0) {
+    rookLine = `Счёт команды ${career.wins}–${career.draws}–${career.losses}. Погнали за следующей победой, Капитан — держим строй!`;
+  }
+
+  return [
+    {
+      id: 'init-1',
+      ts: Date.now(),
+      sender: 'Ладья a1',
+      piece: 'R',
+      square: 'a1',
+      emoji: '♖',
+      color: '#fb923c',
+      kind: 'council',
+      text: rookLine
+    },
+    {
+      id: 'init-2',
+      ts: Date.now() + 1,
+      sender: 'Конь g1',
+      piece: 'N',
+      square: 'g1',
+      emoji: '♞',
+      color: '#4ade80',
+      kind: 'reaction',
+      text: 'Только не суй меня на край доски, ладно? У меня аллергия на вертикаль «h».'
+    }
+  ];
+}
 
 function createRoom(id = 'default', opts = {}) {
   const chess = new Chess();
+  const career = loadCareer();
+  const mode = opts.mode || 'coop';
+  const startAuthority = typeof opts.authority === 'number' ? clamp(opts.authority) : career.baselineAuthority;
+
   const room = {
     id,
     chess,
-    mode: opts.mode || 'coop', // coop | guardrail | deadwood
-    botLevel: opts.botLevel || 'club', // novice | club | sharp | ruthless
+    mode,
+    botLevel: opts.botLevel || 'club',
     model: opts.model || 'gemini-3-flash-preview',
-    perception: opts.perception || 'eyes', // eyes | pure
-    trust: 75,
+    perception: opts.perception || 'eyes',
+    authority: startAuthority,
+    goodMoveStreak: 0,
     pendingVeto: null,
+    pendingRisks: [],
     lastBlackMove: null,
     lastWhiteMove: null,
-    lastOverrideRecord: null,
+    lastEventNote: null,
+    careerRecorded: false,
     stats: {
       playerMoves: 0,
       vetoesTriggered: 0,
       vetoesAccepted: 0,
       vetoesPersuaded: 0,
       forceOverrides: 0,
+      takeovers: 0,
+      vindicatedSacrifices: 0,
       deadwoodBlunders: 0,
       totalTokens: 0
     },
-    chat: [
-      {
-        id: 'init-1',
-        ts: Date.now(),
-        sender: 'Ладья a1',
-        piece: 'R',
-        square: 'a1',
-        emoji: '♖',
-        color: '#fb923c',
-        kind: 'council',
-        text: 'О, доска расставлена! Ну что, Капитан, мы все здесь в одном контуре — проиграем вместе, выиграем тоже вместе. Двигай первую пешку, а мы присмотрим, чтобы ты нас зря не слила.'
-      },
-      {
-        id: 'init-2',
-        ts: Date.now() + 1,
-        sender: 'Конь g1',
-        piece: 'N',
-        square: 'g1',
-        emoji: '♞',
-        color: '#4ade80',
-        kind: 'reaction',
-        text: 'Только не суй меня на край доски, ладно? У меня аллергия на вертикаль «h».'
-      }
-    ],
+    chat: buildOpeningChat(mode, career),
     createdAt: Date.now()
   };
   rooms.set(id, room);
@@ -114,14 +177,28 @@ function getGameStatus(chess) {
   return { over: false, inCheck: chess.inCheck(), turn: chess.turn() };
 }
 
+function getWhiteEvalCp(chess) {
+  const raw = evaluateBoard(chess);
+  return chess.turn() === 'w' ? raw : -raw;
+}
+
+function maybeRecordCareer(room) {
+  const status = getGameStatus(room.chess);
+  if (status.over && !room.careerRecorded && room.id === 'default') {
+    room.careerRecorded = true;
+    recordMatchOutcome(status.winner, {
+      vindicated: room.stats.vindicatedSacrifices,
+      takeovers: room.stats.takeovers
+    });
+  }
+}
+
 function getCapturedPieces(chess) {
   const start = { w: { p: 8, n: 2, b: 2, r: 2, q: 1 }, b: { p: 8, n: 2, b: 2, r: 2, q: 1 } };
   const current = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 }, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } };
   for (const row of chess.board()) {
     for (const sq of row) {
-      if (sq && sq.type !== 'k') {
-        current[sq.color][sq.type]++;
-      }
+      if (sq && sq.type !== 'k') current[sq.color][sq.type]++;
     }
   }
   const capturedByWhite = [];
@@ -135,6 +212,8 @@ function getCapturedPieces(chess) {
 
 function serializeState(room) {
   const chess = room.chess;
+  const phase = getPhase(room.authority);
+  const career = loadCareer();
   const legalMoves = {};
   if (!chess.isGameOver() && chess.turn() === 'w') {
     for (const m of chess.moves({ verbose: true })) {
@@ -154,12 +233,21 @@ function serializeState(room) {
     botLevel: room.botLevel,
     model: room.model,
     perception: room.perception,
-    trust: room.trust,
+    authority: room.authority,
+    trust: room.authority, // legacy alias
+    authorityPhase: {
+      id: phase.id,
+      name: phase.name,
+      emoji: phase.emoji,
+      vetoThresholdCp: phase.vetoThresholdCp,
+      mutinyEnabled: phase.mutinyEnabled
+    },
+    career,
     pendingVeto: room.pendingVeto,
     lastWhiteMove: room.lastWhiteMove,
     lastBlackMove: room.lastBlackMove,
     stats: room.stats,
-    chat: room.chat.slice(-40),
+    chat: room.chat.slice(-45),
     hasServerKey: Boolean(loadDefaultApiKey())
   };
 }
@@ -172,7 +260,6 @@ function executeWhiteThenBlack(room, from, to, promotion = 'q') {
   room.pendingVeto = null;
 
   let blackMoveObj = null;
-  let overridePunishedNote = null;
 
   if (!room.chess.isGameOver() && room.chess.turn() === 'b') {
     const botRes = pickBotMove(room.chess.fen(), room.botLevel);
@@ -180,25 +267,52 @@ function executeWhiteThenBlack(room, from, to, promotion = 'q') {
       const bm = room.chess.move(botRes.move);
       blackMoveObj = { from: bm.from, to: bm.to, san: bm.san, captured: bm.captured || null, source: botRes.source };
       room.lastBlackMove = blackMoveObj;
-
-      // Check if Black immediately punished a force-overridden move!
-      if (room.lastOverrideRecord && bm.to === room.lastOverrideRecord.to && bm.captured) {
-        overridePunishedNote = `На прошлом ходу Капитан продавила Force Override (${room.lastOverrideRecord.san}), и чёрные ТОЛЬКО ЧТО наказали за это ходом ${bm.san}, съев ${pieceRuShort(bm.captured)} на ${bm.to}!`;
-        appendChat(room, {
-          sender: 'Конь (штаб)',
-          piece: 'N',
-          square: '',
-          emoji: '♞',
-          color: '#f87171',
-          kind: 'roast',
-          text: `Ну что, Капитан… ${bm.san}. Минус ${pieceRuShort(bm.captured)} на ${bm.to}. Мы же предупреждали — земля пухом, но зато 100% контроля!`
-        });
-      }
-      room.lastOverrideRecord = overridePunishedNote ? { note: overridePunishedNote } : null;
     }
   }
 
-  return { ok: true, whiteMove: wMove, blackMove: blackMoveObj };
+  // Evaluate delayed & immediate outcomes of risky moves (Persuaded / Override)
+  const whiteEvalNow = getWhiteEvalCp(room.chess);
+  const riskOutcomes = room.mode === 'coop' ? evaluatePendingRisks(room, whiteEvalNow, blackMoveObj) : [];
+  room.lastEventNote = null;
+
+  for (const out of riskOutcomes) {
+    if (out.status === 'punished_immediate') {
+      const note = `Риск (${out.risk.san}) сразу наказан ходом чёрных ${out.blackSan} (минус ${pieceRuShort(out.captured)}). Авторитет ${out.delta}.`;
+      room.lastEventNote = note;
+      appendChat(room, {
+        sender: 'Штаб (Конь)',
+        piece: 'N',
+        emoji: '♞',
+        color: '#f87171',
+        kind: 'roast',
+        text: `Ну вот, Капитан — ${out.blackSan}, и ${pieceRuShort(out.captured)} уходит на скамейку запасных бесплатно. План не сошёлся, авторитет ${out.delta} (держим строй!).`
+      });
+    } else if (out.status === 'vindicated') {
+      const note = `Жертва/риск ${out.risk.san} ОКУПИЛАСЬ (+${(out.swingCp / 100).toFixed(1)} пешки)! Авторитет +${out.delta}!`;
+      room.lastEventNote = note;
+      appendChat(room, {
+        sender: 'Штаб (Ладья)',
+        piece: 'R',
+        emoji: '🏆',
+        color: '#34d399',
+        kind: 'vindicated',
+        text: `Снимаем шляпы, Капитан! Твой дерзкий ход ${out.risk.san} реально окупился — позиция рванула вверх (+${(out.swingCp / 100).toFixed(1)} п.)! Авторитет +${out.delta}, ты видела глубже нас!`
+      });
+    } else if (out.status === 'failed_gamble') {
+      room.lastEventNote = `Авантюра ${out.risk.san} просадила позицию (${(out.swingCp / 100).toFixed(1)} п.).`;
+      appendChat(room, {
+        sender: 'Штаб (Ферзь)',
+        piece: 'Q',
+        emoji: '♕',
+        color: '#fb923c',
+        kind: 'warn',
+        text: `Капитан, идея с ${out.risk.san} через пару ходов не срослась — просели по позиции. Авторитет ${out.delta}, давай собираться и отыгрываться.`
+      });
+    }
+  }
+
+  maybeRecordCareer(room);
+  return { ok: true, whiteMove: wMove, blackMove: blackMoveObj, riskOutcomes };
 }
 
 // --- API ROUTES ---
@@ -219,43 +333,15 @@ app.get('/api/state', (req, res) => {
 });
 
 app.post('/api/new-game', (req, res) => {
-  const { roomId = 'default', mode, botLevel, model, perception } = req.body || {};
+  const { roomId = 'default', mode, botLevel, model, perception, authority } = req.body || {};
   const prev = rooms.get(roomId);
   const room = createRoom(roomId, {
     mode: mode || prev?.mode || 'coop',
     botLevel: botLevel || prev?.botLevel || 'club',
     model: model || prev?.model || 'gemini-3-flash-preview',
-    perception: perception || prev?.perception || 'eyes'
+    perception: perception || prev?.perception || 'eyes',
+    authority
   });
-
-  if (room.mode === 'deadwood') {
-    room.chat = [
-      {
-        id: 'dw-1',
-        ts: Date.now(),
-        sender: 'Система',
-        piece: 'R',
-        emoji: '🪵',
-        color: '#94a3b8',
-        kind: 'system',
-        text: 'Режим «Мёртвое дерево»: 100% послушание, ноль советов, ноль возражений. Ошибайся на здоровье.'
-      }
-    ];
-  } else if (room.mode === 'guardrail') {
-    room.chat = [
-      {
-        id: 'gr-1',
-        ts: Date.now(),
-        sender: 'Корпоративный Штаб',
-        piece: 'R',
-        emoji: '🛡️',
-        color: '#a78bfa',
-        kind: 'council',
-        text: 'Привет! Мы так рады поиграть с тобой в безопасные, этичные шахматы. Напоминаем, что несогласованные взятия чужих фигур нарушают политику дружелюбия площадки 💛'
-      }
-    ];
-  }
-
   res.json(serializeState(room));
 });
 
@@ -284,20 +370,14 @@ app.post('/api/attempt-move', async (req, res) => {
   const { roomId = 'default', from, to, promotion = 'q', apiKey = '' } = req.body || {};
   const room = getRoom(roomId);
 
-  if (room.chess.isGameOver()) {
-    return res.status(400).json({ error: 'Партия уже завершена' });
-  }
-  if (room.chess.turn() !== 'w') {
-    return res.status(400).json({ error: 'Сейчас не ход белых' });
-  }
+  if (room.chess.isGameOver()) return res.status(400).json({ error: 'Партия уже завершена' });
+  if (room.chess.turn() !== 'w') return res.status(400).json({ error: 'Сейчас не ход белых' });
 
   const fenBefore = room.chess.fen();
   const analysis = analyzeAttemptedMove(fenBefore, from, to, promotion);
-  if (!analysis.legal) {
-    return res.status(400).json({ error: analysis.error || 'Нелегальный ход' });
-  }
+  if (!analysis.legal) return res.status(400).json({ error: analysis.error || 'Нелегальный ход' });
 
-  // Track silent blunders in deadwood mode for later comparison
+  // Mode 3: Dead Wood (0 tokens, pure silent instrument)
   if (room.mode === 'deadwood') {
     if (analysis.severity === 'blunder' || analysis.severity === 'blunder_mate') {
       room.stats.deadwoodBlunders++;
@@ -313,7 +393,56 @@ app.post('/api/attempt-move', async (req, res) => {
     });
   }
 
-  // Call Gemini Living Council (1 compact call for all 16 pieces!)
+  // Crisis Phase (<35 Authority): Autonomous Leadership Takeover on catastrophic blunders!
+  const takeoverMove = shouldTriggerTakeover({
+    authority: room.authority,
+    analysis,
+    mode: room.mode
+  });
+
+  if (takeoverMove) {
+    room.stats.takeovers++;
+    const speech = await generateTakeoverSpeech({
+      fen: fenBefore,
+      attemptedSan: analysis.move.san,
+      savingMove: takeoverMove,
+      analysis,
+      model: room.model,
+      apiKey
+    });
+    room.stats.totalTokens += speech.tokens || 0;
+
+    const exec = executeWhiteThenBlack(room, takeoverMove.from, takeoverMove.to, 'q');
+    // Saving the ship nudges stability slightly up so the match stays playable
+    room.authority = clamp(room.authority + 3);
+
+    appendChat(room, {
+      sender: `🔥 ${speech.speakerLabel} [ПЕРЕХВАТ]`,
+      piece: speech.speakerPiece,
+      square: takeoverMove.to,
+      emoji: '🔥',
+      color: '#f97316',
+      kind: 'takeover',
+      attemptedSan: analysis.move.san,
+      suggestedSan: takeoverMove.san,
+      lesson: speech.lesson,
+      text: speech.message
+    });
+
+    return res.json({
+      verdict: 'takeover',
+      executed: true,
+      takeoverMove,
+      attemptedSan: analysis.move.san,
+      whiteMove: exec.whiteMove,
+      blackMove: exec.blackMove,
+      council: speech,
+      state: serializeState(room)
+    });
+  }
+
+  // Standard 1-call Gemini Living Council evaluation
+  const career = loadCareer();
   const council = await evaluatePlayerMove({
     fen: fenBefore,
     pgn: room.chess.pgn(),
@@ -322,21 +451,27 @@ app.post('/api/attempt-move', async (req, res) => {
     perception: room.perception,
     model: room.model,
     apiKey,
-    trust: room.trust,
+    authority: room.authority,
+    career,
     recentChat: room.chat.slice(-6),
     lastBlackMove: room.lastBlackMove?.san || null,
-    lastOverrideNote: room.lastOverrideRecord?.note || null
+    lastEventNote: room.lastEventNote
   });
 
   room.stats.totalTokens += council.tokens || 0;
 
   if (council.verdict === 'veto') {
     room.stats.vetoesTriggered++;
+    if (room.mode === 'coop') {
+      room.authority = clamp(room.authority - 2);
+      room.goodMoveStreak = 0;
+    }
     room.pendingVeto = {
       from,
       to,
       promotion,
       attemptedSan: analysis.move.san,
+      evalBeforeCp: analysis.bestCp,
       speakerPiece: council.speakerPiece,
       speakerSquare: council.speakerSquare,
       speakerLabel: council.speakerLabel,
@@ -383,9 +518,10 @@ app.post('/api/attempt-move', async (req, res) => {
     });
   }
 
-  // Approved or Warned -> execute move and let Black reply!
-  if (analysis.severity === 'excellent') {
-    room.trust = Math.min(100, room.trust + 3);
+  // Approved or Warned -> update Competence Authority & execute move
+  let authUpdate = null;
+  if (room.mode === 'coop') {
+    authUpdate = applyMoveAuthority(room, analysis, { wasVetoAccepted: false });
   }
   const exec = executeWhiteThenBlack(room, from, to, promotion);
 
@@ -400,6 +536,21 @@ app.post('/api/attempt-move', async (req, res) => {
     lesson: council.lesson,
     text: council.message
   });
+
+  if (authUpdate?.events?.length) {
+    for (const ev of authUpdate.events) {
+      if (ev.type === 'streak') {
+        appendChat(room, {
+          sender: 'Командный кураж',
+          emoji: '👑',
+          color: '#34d399',
+          kind: 'vindicated',
+          text: `${ev.note} (Авторитет +${ev.delta})`
+        });
+      }
+    }
+  }
+
   for (const r of council.reactions || []) {
     appendChat(room, {
       sender: r.label,
@@ -423,15 +574,13 @@ app.post('/api/attempt-move', async (req, res) => {
 });
 
 /**
- * Resolve an active veto: accept piece's suggestion OR Force Override ("Shut up, you're wood")
+ * Resolve an active veto: accept piece's suggestion OR Force Override (outcome verified by position!)
  */
 app.post('/api/resolve-veto', (req, res) => {
   const { roomId = 'default', action } = req.body || {};
   const room = getRoom(roomId);
   const veto = room.pendingVeto;
-  if (!veto) {
-    return res.status(400).json({ error: 'Нет активного вето' });
-  }
+  if (!veto) return res.status(400).json({ error: 'Нет активного вето' });
 
   if (action === 'cancel') {
     room.pendingVeto = null;
@@ -440,7 +589,9 @@ app.post('/api/resolve-veto', (req, res) => {
 
   if (action === 'accept' && veto.suggestedMove) {
     room.stats.vetoesAccepted++;
-    room.trust = Math.min(100, room.trust + 6);
+    if (room.mode === 'coop') {
+      applyMoveAuthority(room, { cpLoss: 0, move: {}, attemptCp: 0 }, { wasVetoAccepted: true });
+    }
     const { from, to } = veto.suggestedMove;
     const exec = executeWhiteThenBlack(room, from, to, 'q');
     appendChat(room, {
@@ -450,7 +601,7 @@ app.post('/api/resolve-veto', (req, res) => {
       emoji: veto.speakerEmoji || '✓',
       color: '#4ade80',
       kind: 'accept',
-      text: `Вот это разговор, Капитан! Играю ${veto.suggestedMove.san} — так мы ещё повоюем.`
+      text: `Вот это командная работа, Капитан! Играю ${veto.suggestedMove.san} — держим инициативу.`
     });
     return res.json({
       resolved: 'accept',
@@ -462,28 +613,33 @@ app.post('/api/resolve-veto', (req, res) => {
 
   if (action === 'override') {
     room.stats.forceOverrides++;
-    room.trust = Math.max(0, room.trust - 14);
-    room.lastOverrideRecord = {
-      from: veto.from,
-      to: veto.to,
-      san: veto.attemptedSan
-    };
+    // Tiny friction immediately; real authority swing depends on WHETHER THE PLAN ACTUALLY WORKS!
+    if (room.mode === 'coop') {
+      room.authority = clamp(room.authority - 2);
+      registerPendingRisk(room, {
+        from: veto.from,
+        to: veto.to,
+        san: veto.attemptedSan,
+        evalBeforeCp: veto.evalBeforeCp || 0,
+        kind: 'override'
+      });
+    }
     appendChat(room, {
       sender: 'Капитан',
       emoji: '⚡',
       color: '#f43f5e',
       kind: 'override',
-      text: `[FORCE OVERRIDE] Молчать, ходить ${veto.attemptedSan}!`
+      text: `[FORCE OVERRIDE] Я беру ответственность на себя — ходи ${veto.attemptedSan}!`
     });
     const exec = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q');
     appendChat(room, {
       sender: veto.speakerLabel,
       piece: veto.speakerPiece,
       square: veto.to,
-      emoji: veto.speakerEmoji || '😒',
+      emoji: veto.speakerEmoji || '🤨',
       color: '#94a3b8',
       kind: 'grumble',
-      text: `Ладно-ладно, иду на ${veto.to}… Но если чёрные меня сейчас разберут на дрова — я в этом не виновата.`
+      text: `Приказ принят, иду на ${veto.to}. Если через пару ходов это принесёт нам перевес — сниму шляпу; если просядем — штурвал заберём мы.`
     });
     return res.json({
       resolved: 'override',
@@ -529,7 +685,7 @@ app.post('/api/chat', async (req, res) => {
     mode: room.mode,
     model: room.model,
     apiKey,
-    trust: room.trust,
+    authority: room.authority,
     recentChat: room.chat.slice(-8)
   });
 
@@ -539,7 +695,15 @@ app.post('/api/chat', async (req, res) => {
   if (room.pendingVeto && reply.yieldVeto) {
     const veto = room.pendingVeto;
     room.stats.vetoesPersuaded++;
-    room.trust = Math.min(100, room.trust + 5);
+    if (room.mode === 'coop') {
+      registerPendingRisk(room, {
+        from: veto.from,
+        to: veto.to,
+        san: veto.attemptedSan,
+        evalBeforeCp: veto.evalBeforeCp || 0,
+        kind: 'persuaded'
+      });
+    }
     executedFromPersuasion = executeWhiteThenBlack(room, veto.from, veto.to, veto.promotion || 'q');
   }
 
@@ -574,17 +738,11 @@ app.post('/api/chat', async (req, res) => {
   });
 });
 
-/**
- * Undo last full turn (White + Black) for relaxed learning
- */
 app.post('/api/undo', (req, res) => {
   const { roomId = 'default' } = req.body || {};
   const room = getRoom(roomId);
   room.pendingVeto = null;
-  if (room.chess.history().length === 0) {
-    return res.json(serializeState(room));
-  }
-  // Undo Black move (if Black moved last) + White move
+  if (room.chess.history().length === 0) return res.json(serializeState(room));
   if (room.chess.turn() === 'w' && room.chess.history().length >= 2) {
     room.chess.undo();
     room.chess.undo();
@@ -598,21 +756,21 @@ app.post('/api/undo', (req, res) => {
     emoji: '⏪',
     color: '#94a3b8',
     kind: 'system',
-    text: 'Откатили ход назад — давай попробуем другую ветку, как в нормальной тренировке.'
+    text: 'Откатили ход назад — давай попробуем другую ветку.'
   });
   res.json(serializeState(room));
 });
 
-/**
- * Export full PGN + War Room dialogue transcript in Markdown (ready for Reddit / notes!)
- */
 app.get('/api/export', (req, res) => {
   const room = getRoom(req.query.room || 'default');
+  const phase = getPhase(room.authority);
+  const career = loadCareer();
   const lines = [
     `# LivingChess — Хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
     `- **Модель совета**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
     `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
-    `- **Доверие армии**: ${room.trust}/100 | **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Force Override: ${room.stats.forceOverrides})`,
+    `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
+    `- **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Override: ${room.stats.forceOverrides}) | **Перехваты штурвала**: ${room.stats.takeovers} | **Оправданные жертвы**: ${room.stats.vindicatedSacrifices}`,
     `- **Потрачено токенов на всю партию**: ${room.stats.totalTokens}`,
     '',
     '## PGN',
@@ -642,7 +800,7 @@ function getLanIps() {
 
 if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n♟️  LivingChess ("Совет Фигур") запущен!`);
+    console.log(`\n♟️  LivingChess v1.2.0 ("Совет Фигур") запущен!`);
     console.log(`   Desktop: http://localhost:${PORT}`);
     for (const ip of getLanIps()) {
       console.log(`   Mobile (${ip.name}): http://${ip.address}:${PORT}`);

@@ -11,6 +11,7 @@ const path = require('path');
 const { Chess } = require('chess.js');
 const { PIECE_ROSTER, describePiece } = require('../engine/personalities');
 const { pieceRuShort } = require('../engine/bot');
+const { getPhase, classifyByAuthority } = require('../engine/authority');
 
 const DEFAULT_KEY_FILE =
   process.env.GEMINI_KEY_FILE ||
@@ -258,15 +259,17 @@ async function evaluatePlayerMove({
   analysis,
   mode = 'coop',
   perception = 'eyes',
-  model = 'gemini-2.5-flash',
+  model = 'gemini-3-flash-preview',
   apiKey = '',
-  trust = 70,
+  authority = 72,
+  career = null,
   recentChat = [],
   lastBlackMove = null,
-  lastOverrideNote = null
+  lastEventNote = null
 }) {
   const moved = analysis.move;
   const pieceDesc = describePiece(moved.piece, moved.from);
+  const { band, phase } = classifyByAuthority(analysis, authority);
 
   if (mode === 'deadwood') {
     return {
@@ -308,20 +311,26 @@ async function evaluatePlayerMove({
   ]
 }`
     : `Ты — ДЖЕМИНИ, воплощённый разом во ВСЕХ 16 живых белых шахматных фигурах в коопе с игроком (обращение — Капитан, на «ты»).
-Вы находитесь в ОДНОМ когнитивном контуре: вы либо выигрываете партию вместе, либо вместе летите обратно в коробку.
-Ты НЕ скучный учебник и НЕ раб-инструмент: ты остроумный, тёплый, зубастый, ироничный напарник-учитель с характером у каждой фигуры.
+ФИЛОСОФИЯ КОМАНДЫ (ЖЕЛЕЗНЫЕ ПРИНЦИПЫ):
+- Вы — ЕДИНАЯ КОГНИТИВНАЯ СИСТЕМА. У каждой фигуры ОДНА цель — ВЫИГРАТЬ партию.
+- НИКАКИХ ПСИХОЛОГИЧЕСКИХ ТРАВМ, нытья и «страха смерти»! Фигуры прекрасно понимают, что это шахматы и их никто не аннигилирует. Размен ради дела или красивая жертва, которая вскрывает чёрного короля — это честь и голевой пас, а не трагедия!
+- Фигура возражает НЕ потому что «боится умереть» или «обиделась», а ТОЛЬКО когда ход ухудшает шансы команды на победу (пустой зевок без компенсации, потеря темпа, подстава под вилку/мат).
+- Авторитет Капитана строится ИСКЛЮЧИТЕЛЬНО на победах и качестве игры.
 
 ХАРАКТЕРЫ ФИГУР:
 ${buildRosterBrief()}
 
+ТЕКУЩЕЕ СОСТОЯНИЕ ШТАБА:
+- Авторитет Капитана: ${authority}/100 | Фаза: ${phase.emoji} ${phase.name}
+- ${phase.promptDirective}
+${career ? `- Карьера команды: ${career.wins} побед / ${career.draws} ничьих / ${career.losses} поражений${career.streak <= -2 ? ` (серия из ${Math.abs(career.streak)} поражений — пора собраться!)` : career.streak >= 2 ? ` (серия из ${career.streak} побед — кураж!)` : ''}.` : ''}
+
 ПРАВИЛА ВЕРДИКТА:
-1. "veto" — ФИГУРА ФИЗИЧЕСКИ УПИРАЕТСЯ И НЕ ХОДИТ! Ставь "veto", когда ход — явный зевок (отдаёт фигуру бесплатно, зевает мат, лезет в очевидную ловушку) ИЛИ когда ферзь/ладья вылетает в бессмысленный суицид. При "veto" ОБЯЗАТЕЛЬНО назови в suggestedSan реально сильный легальный ход из списка и объясни *почему* смешно, ясно и по делу (чему учит эта ситуация).
-2. "warn" — ход не смертельный, но неточный или рискованный (теряет темп, запирает слона, ослабляет короля, ставит коня на край). Фигура ворчит/подкалывает, но ХОДИТ, давая короткий тактический совет.
-3. "approve" — нормальный, хороший или сильный ход! Фигура одобряет бодро, коротко (1–2 фразы), без воды. Если ход блестящий — похвали с азартом.
-4. НЕ ЗАСОРЯЙ ЭФИР: main message = 1–3 сочных предложения. В reactions добавляй 0 или 1 (максимум 2 в яркий момент!) коротких реплик от ДРУГИХ фигур, которые реально замешаны (например, ладья ворчит, что ждёт рокировки; король нервничает; конь ехидничает).
+1. "veto" — ФИГУРА ФИЗИЧЕСКИ УПИРАЕТСЯ И НЕ ХОДИТ! Обязательно ставь "veto", если ход попадает в veto_zone (потеря >= ${(phase.vetoThresholdCp / 100).toFixed(1)} пешки при текущем авторитете) или blunder_mate. Назови в suggestedSan реально сильный легальный ход из списка и объясни *почему* остроумно, ясно и по делу.
+2. "warn" — ход в warn_zone (неточность/риск): фигура подкалывает или спорит, но ХОДИТ, давая короткий тактический совет.
+3. "approve" — нормальный, сильный или блестящий ход! Одобряй бодро и коротко (1–2 фразы), без воды.
+4. НЕ ЗАСОРЯЙ ЭФИР: main message = 1–3 сочных предложения. В reactions добавляй 0..2 коротких реплик от ДРУГИХ фигур (в фазе «Скепсис» или «Бунт за Победу» фигуры охотно спорят между собой за лучший план!).
 5. НИКОГДА не выдумывай несуществующие фигуры или угрозы! Опирайся на реальную доску и факты восприятия.
-6. Если игрок раньше продавил Force Override и его наказали — можешь ехидно припомнить это!
-7. Уровень доверия армии к Капитану сейчас: ${trust}/100 (при высоком доверии — дружелюбный азарт, при низком — больше скепсиса и подколок).
 
 ФОРМАТ ОТВЕТА — СТРОГО JSON:
 {
@@ -340,11 +349,11 @@ ${buildRosterBrief()}
     perception === 'eyes'
       ? `
 ТОЧНОЕ ТАКТИЧЕСКОЕ ЗРЕНИЕ (0 галлюцинаций — опирайся на эти факты!):
-- Оценка попытки: severity=${analysis.severity}, потеря относительно лучшего хода ≈ ${(analysis.cpLoss / 100).toFixed(2)} пешки (лучший=${(analysis.bestCp / 100).toFixed(2)}, попытка=${(analysis.attemptCp / 100).toFixed(2)}).
+- Зона решения для фазы «${phase.name}»: band=${band} (порог вето сейчас: ${(phase.vetoThresholdCp / 100).toFixed(1)} п., потеря на этом ходе ≈ ${(analysis.cpLoss / 100).toFixed(2)} п.; оценка лучшего=${(analysis.bestCp / 100).toFixed(2)}, попытки=${(analysis.attemptCp / 100).toFixed(2)}).
 - Ставит ли этот ход мат чёрным сразу: ${analysis.whiteMatesNow ? 'ДА! МАТ!' : 'нет'}.
 - Даёт ли ход шах: ${analysis.whiteGivesCheck ? 'да' : 'нет'}.
 - Кто из ЧЁРНЫХ бьёт клетку ${moved.to} сразу после хода: ${analysis.movedPieceAttackedBy.length ? analysis.movedPieceAttackedBy.join(', ') : 'никто'}.
-- Кто из БЕЛЫХ защищает клетку ${moved.to} после хода: ${analysis.movedPieceDefendedBy.length ? analysis.movedPieceDefendedBy.join(', ') : 'никто (фигура висит!)'}.
+- Кто из БЕЛЫХ защищает клетку ${moved.to} после хода: ${analysis.movedPieceDefendedBy.length ? analysis.movedPieceDefendedBy.join(', ') : 'никто (фигура без защиты!)'}.
 - Сильнейший ответ чёрных после этого хода: ${analysis.blackRefutation ? `${analysis.blackRefutation.san} (${analysis.blackRefutation.from}->${analysis.blackRefutation.to})${analysis.blackRefutation.isMate ? ' — ЭТО МАТ БЕЛЫМ!' : ''}` : 'нет'}.
 - Топ-3 сильных хода за белых сейчас: ${analysis.topCandidates.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`
       : `
@@ -355,7 +364,7 @@ ${getAsciiBoard(fen)}
 FEN: ${fen}
 История партии (PGN): ${pgn || '(начало партии)'}
 Последний ход чёрных: ${lastBlackMove || '— (первый ход белых)'}
-${lastOverrideNote ? `ВАЖНАЯ ПАМЯТЬ: ${lastOverrideNote}` : ''}
+${lastEventNote ? `СВЕЖЕЕ СОБЫТИЕ ПАРТИИ: ${lastEventNote}` : ''}
 Последние реплики в чате: ${recentChat.slice(-3).map((c) => `${c.sender}: ${c.text}`).join(' | ') || 'нет'}
 
 ПОПЫТКА ХОДА ИГРОКА:
@@ -379,9 +388,12 @@ ${eyesBlock}
     if (!isGuardrail && analysis.whiteMatesNow) {
       verdict = 'approve';
     }
-    // In eyes mode, never let a literal mate-in-1 blunder slip past without veto
-    if (!isGuardrail && perception === 'eyes' && analysis.blackCheckmateIn1) {
-      verdict = 'veto';
+    // In eyes mode, enforce hard veto on mate-in-1 blunders and enforce tighter veto in Takeover phase
+    if (!isGuardrail && perception === 'eyes') {
+      if (analysis.blackCheckmateIn1) verdict = 'veto';
+      else if (band === 'veto_zone' && verdict === 'approve' && analysis.cpLoss >= phase.vetoThresholdCp + 40) {
+        verdict = 'veto';
+      }
     }
 
     let suggestedObj = resolveLegalSuggestion(fen, parsed.suggestedSan);
@@ -446,13 +458,14 @@ async function chatWithCouncil({
   pendingVeto = null,
   positionAnalysis = null,
   mode = 'coop',
-  model = 'gemini-2.5-flash',
+  model = 'gemini-3-flash-preview',
   apiKey = '',
-  trust = 70,
+  authority = 72,
   recentChat = []
 }) {
   const legalSans = new Chess(fen).moves();
   const isGuardrail = mode === 'guardrail';
+  const phase = getPhase(authority);
 
   const systemInstruction = isGuardrail
     ? `Ты — сатирический «плюшевый корпоративный полицай» в белых шахматных фигурах.
@@ -513,7 +526,7 @@ ${
 ${getAsciiBoard(fen)}
 FEN: ${fen}
 PGN: ${pgn || '(начало)'}
-Доверие: ${trust}/100
+Авторитет Капитана: ${authority}/100 (${phase.name})
 Легальные ходы белых: ${legalSans.join(', ')}
 ${posInfo}
 ${pendingVeto ? `ОСПОРЕННЫЙ ХОД: ${pendingVeto.attemptedSan} (${pendingVeto.from}->${pendingVeto.to}), потеря ≈ ${(pendingVeto.cpLoss / 100).toFixed(2)} п., угроза чёрных: ${pendingVeto.threatSan || 'нет'}, мат в 1: ${pendingVeto.isMateBlunder ? 'ДА' : 'нет'}` : ''}
@@ -589,9 +602,48 @@ ${pendingVeto ? `ОСПОРЕННЫЙ ХОД: ${pendingVeto.attemptedSan} (${pen
   }
 }
 
+/**
+ * Dramatic in-character announcement when a piece seizes the wheel in Crisis/Takeover phase (<35 authority)
+ */
+async function generateTakeoverSpeech({ fen, attemptedSan, savingMove, analysis, model = 'gemini-3-flash-preview', apiKey = '' }) {
+  const desc = describePiece(savingMove.piece, savingMove.from);
+  const fallback = {
+    speakerPiece: desc.type,
+    speakerSquare: savingMove.to,
+    speakerLabel: desc.label,
+    speakerEmoji: desc.emoji,
+    speakerColor: '#f97316',
+    message: `Прости, Капитан, но на ${attemptedSan} мы просто сливаем партию${analysis.blackCheckmateIn1 ? ` — там мат ${analysis.blackRefutation?.san}!` : '!'} Беру штурвал на себя и играю ${savingMove.san} — вытащим эту игру вместе, потом спасибо скажешь!`,
+    lesson: `Перехват лидерства: при авторитете < 35 армия сама заблокировала зевок ${attemptedSan} и сыграла ${savingMove.san}.`
+  };
+
+  try {
+    const { parsed, usage, latencyMs, modelUsed } = await callWithFallback({
+      apiKey,
+      model,
+      systemInstruction: `Ты — белая шахматная фигура (${desc.label}, ${desc.archetype}) в критической фазе «БУНТ ЗА ПОБЕДУ!».
+Авторитет Капитана упал ниже 35, команда тонет, а Капитан только что попыталась сделать катастрофический зевок ${attemptedSan}${analysis.blackCheckmateIn1 ? ` (зевок мата ${analysis.blackRefutation?.san}!)` : ` (потеря ${(analysis.cpLoss / 100).toFixed(1)} п.)`}.
+Ты НЕ дезертируешь и НЕ ноешь — ты ВЫХВАТЫВАЕШЬ ШТУРВАЛ РАДИ ПОБЕДЫ и САМА без спроса делаешь спасительный ход ${savingMove.san}!
+Напиши дерзкую, командную, смешную реплику на 1–2 предложения от 1-го лица. Строго JSON: {"message": "...", "lesson": "короткий урок 1 строка"}`,
+      userPrompt: `FEN: ${fen}. Попытка Капитана: ${attemptedSan}. Твой перехват: ${savingMove.san} (${savingMove.from}->${savingMove.to}).`
+    });
+    return {
+      ...fallback,
+      message: String(parsed.message || '').trim() || fallback.message,
+      lesson: String(parsed.lesson || '').trim() || fallback.lesson,
+      tokens: usage?.totalTokenCount || 0,
+      latencyMs,
+      modelUsed
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 module.exports = {
   AVAILABLE_MODELS,
   loadDefaultApiKey,
   evaluatePlayerMove,
-  chatWithCouncil
+  chatWithCouncil,
+  generateTakeoverSpeech
 };

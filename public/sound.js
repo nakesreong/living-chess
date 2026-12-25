@@ -54,6 +54,16 @@ window.ChessSound = (function () {
     accept() {
       tone(420, 0.09, 'sine', 0.1, 0);
       tone(580, 0.14, 'sine', 0.11, 0.07);
+    },
+    takeover() {
+      tone(220, 0.12, 'sawtooth', 0.11, 0);
+      tone(330, 0.14, 'sawtooth', 0.11, 0.09);
+      tone(440, 0.2, 'triangle', 0.12, 0.18);
+    },
+    vindicated() {
+      tone(523, 0.1, 'sine', 0.1, 0);
+      tone(659, 0.1, 'sine', 0.1, 0.08);
+      tone(784, 0.2, 'sine', 0.12, 0.16);
     }
   };
 })();

@@ -193,6 +193,8 @@
 
       if (res.verdict === 'veto') {
         window.ChessSound.veto();
+      } else if (res.verdict === 'takeover') {
+        window.ChessSound.takeover();
       } else {
         if (res.whiteMove?.captured || res.blackMove?.captured) window.ChessSound.capture();
         else window.ChessSound.move();
@@ -216,7 +218,7 @@
     const chat = state.game.chat || [];
     const latest = [...chat].reverse().find((m) => m.kind !== 'player') || chat[chat.length - 1];
 
-    banner.classList.remove('veto', 'warn');
+    banner.classList.remove('veto', 'warn', 'takeover', 'vindicated');
 
     if (veto) {
       banner.classList.add('veto');
@@ -229,11 +231,15 @@
 
     if (latest) {
       if (latest.kind === 'warn') banner.classList.add('warn');
+      if (latest.kind === 'takeover') banner.classList.add('takeover');
+      if (latest.kind === 'vindicated') banner.classList.add('vindicated');
       $('bannerAvatar').textContent = latest.emoji || '♖';
       $('bannerSpeaker').textContent = latest.sender;
       $('bannerTag').textContent =
+        latest.kind === 'takeover' ? 'ПЕРЕХВАТ ШТУРВАЛА!' :
+        latest.kind === 'vindicated' ? 'Риск окупился!' :
         latest.kind === 'warn' ? 'Предупреждение' :
-        latest.kind === 'roast' ? 'Мы же говорили' :
+        latest.kind === 'roast' ? 'План не сошёлся' :
         latest.kind === 'accept' ? 'Договорились' :
         latest.moveSan ? `Ход ${latest.moveSan}` : 'Совет';
       $('bannerText').textContent = latest.text;
@@ -317,11 +323,23 @@
 
   function renderHud() {
     const g = state.game;
-    $('trustFill').style.width = `${g.trust}%`;
-    $('trustVal').textContent = g.trust;
+    const auth = typeof g.authority === 'number' ? g.authority : g.trust;
+    const phase = g.authorityPhase || { id: 'cohesion', name: 'Единый Кулак', emoji: '👑', vetoThresholdCp: 220 };
 
+    $('trustFill').style.width = `${auth}%`;
+    $('trustVal').textContent = auth;
+    $('phaseEmoji').textContent = phase.emoji;
+    $('phaseLabel').textContent = phase.name;
+
+    const pill = $('authorityPill');
+    pill.classList.remove('phase-cohesion', 'phase-skepticism', 'phase-takeover');
+    pill.classList.add(`phase-${phase.id}`);
+    pill.title = `Авторитет Капитана: ${auth}/100 (${phase.name}) · Порог вето: ${(phase.vetoThresholdCp / 100).toFixed(1)} пешки${phase.mutinyEnabled ? ' · При <35 фигуры перехватывают штурвал на грубых зевках!' : ''}`;
+
+    const c = g.career || { wins: 0, draws: 0, losses: 0 };
+    $('statCareer').textContent = `${c.wins}-${c.draws}-${c.losses}`;
     $('statVeto').textContent = g.stats.vetoesTriggered;
-    $('statOver').textContent = g.stats.forceOverrides;
+    $('statTakeover').textContent = g.stats.takeovers || 0;
     $('statTok').textContent = g.stats.totalTokens;
 
     document.querySelectorAll('.mode-pill').forEach((btn) => {
@@ -366,7 +384,8 @@
       $('gameOverStats').innerHTML = `
         Ходов сделано: <b>${g.stats.playerMoves}</b><br/>
         Вето фигур: <b>${g.stats.vetoesTriggered}</b> (принято: ${g.stats.vetoesAccepted}, переубеждено: ${g.stats.vetoesPersuaded})<br/>
-        Force Overrides: <b>${g.stats.forceOverrides}</b> · Доверие финал: <b>${g.trust}/100</b><br/>
+        Force Overrides: <b>${g.stats.forceOverrides}</b> · Перехваты штурвала: <b>${g.stats.takeovers || 0}</b> · Оправданные жертвы: <b>${g.stats.vindicatedSacrifices || 0}</b><br/>
+        Авторитет финал: <b>${auth}/100 (${phase.name})</b> · Карьера: <b>${c.wins}–${c.draws}–${c.losses}</b><br/>
         Потрачено токенов: <b>${g.stats.totalTokens}</b>
       `;
       $('gameOverModal').classList.remove('hidden');

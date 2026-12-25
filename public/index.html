@@ -20,10 +20,11 @@
       </div>
 
       <div class="header-controls">
-        <div class="trust-pill" title="Доверие армии к Капитану">
-          <span class="trust-label">Доверие</span>
-          <div class="trust-bar"><div class="trust-fill" id="trustFill" style="width: 75%"></div></div>
-          <span class="trust-val" id="trustVal">75</span>
+        <div class="trust-pill" id="authorityPill" title="Авторитет Капитана (зависит от точности ходов и побед)">
+          <span class="phase-emoji" id="phaseEmoji">👑</span>
+          <span class="trust-label" id="phaseLabel">Единый Кулак</span>
+          <div class="trust-bar"><div class="trust-fill" id="trustFill" style="width: 72%"></div></div>
+          <span class="trust-val" id="trustVal">72</span>
         </div>
 
         <button class="icon-btn" id="btnSound" title="Звук" aria-label="Звук">🔊</button>
@@ -116,10 +117,11 @@
             <h2>Военный Совет</h2>
             <span class="council-sub" id="modelBadge">Gemini 3 Flash · Зрячий мозг</span>
           </div>
-          <div class="mini-stats" id="miniStats" title="Вето / Оверрайды / Токены">
-            <span>✋ <b id="statVeto">0</b></span>
-            <span>⚡ <b id="statOver">0</b></span>
-            <span>🪙 <b id="statTok">0</b></span>
+          <div class="mini-stats" id="miniStats" title="Карьера (П–Н–П) / Вето / Перехваты / Токены">
+            <span title="Карьера команды (Победы-Ничьи-Поражения)">🏆 <b id="statCareer">0-0-0</b></span>
+            <span title="Вето фигур">✋ <b id="statVeto">0</b></span>
+            <span title="Перехваты штурвала">🔥 <b id="statTakeover">0</b></span>
+            <span title="Потрачено токенов">🪙 <b id="statTok">0</b></span>
           </div>
         </div>
 
