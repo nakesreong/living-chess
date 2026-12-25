@@ -9,6 +9,7 @@ const express = require('express');
 const path = require('path');
 const os = require('os');
 const { Chess } = require('chess.js');
+const { version: APP_VERSION } = require('../package.json');
 
 const {
   BOT_LEVELS,
@@ -817,7 +818,7 @@ function getLanIps() {
 
 if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n♟️  LivingChess v1.2.1 ("Совет Фигур") запущен!`);
+    console.log(`\n♟️  LivingChess v${APP_VERSION} ("Совет Фигур") запущен!`);
     console.log(`   Desktop: http://localhost:${PORT}`);
     for (const ip of getLanIps()) {
       console.log(`   Mobile (${ip.name}): http://${ip.address}:${PORT}`);

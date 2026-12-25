@@ -231,7 +231,10 @@
 
   function autoSizeTextarea() {
     chatInput.style.height = 'auto';
-    chatInput.style.height = `${Math.min(chatInput.scrollHeight, 110)}px`;
+    const maxH = 150;
+    const nextH = Math.min(chatInput.scrollHeight, maxH);
+    chatInput.style.height = `${nextH}px`;
+    chatInput.style.overflowY = chatInput.scrollHeight > maxH ? 'auto' : 'hidden';
   }
 
   function renderBanner() {
