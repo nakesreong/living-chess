@@ -237,8 +237,25 @@
       <p id="gameOverText"></p>
       <div class="gameover-stats" id="gameOverStats"></div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" id="btnGameOverExport">📄 Скачать лог</button>
+        <button class="btn btn-secondary" id="btnGameOverExport">📄 Лог партии</button>
         <button class="btn btn-primary" id="btnGameOverNew">🔄 Новая партия</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Log Modal (Copy / Download .md / Save to disk) -->
+  <div class="modal-backdrop hidden" id="logModal">
+    <div class="modal-card log-card">
+      <div class="modal-head">
+        <h3>📄 Хроника партии и споров</h3>
+        <button class="icon-btn" id="btnCloseLog">✕</button>
+      </div>
+      <textarea class="log-viewer" id="logViewer" readonly></textarea>
+      <div class="log-status hidden" id="logStatus"></div>
+      <div class="modal-footer log-footer">
+        <button class="btn btn-secondary" id="btnCopyLog">📋 Копировать</button>
+        <button class="btn btn-secondary" id="btnSaveDiskLog">💾 На диск</button>
+        <button class="btn btn-primary" id="btnDownloadMdLog">⬇️ Скачать .md</button>
       </div>
     </div>
   </div>

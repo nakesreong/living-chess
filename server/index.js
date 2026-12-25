@@ -6,10 +6,13 @@
  */
 
 const express = require('express');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { Chess } = require('chess.js');
 const { version: APP_VERSION } = require('../package.json');
+
+const MATCHES_DIR = path.join(__dirname, '..', 'data', 'matches');
 
 const {
   BOT_LEVELS,
@@ -161,8 +164,9 @@ function appendChat(room, entry) {
     ts: Date.now(),
     ...entry
   });
-  if (room.chat.length > 120) {
-    room.chat = room.chat.slice(-120);
+  // Keep full match transcript intact (up to 1500 entries) so exported logs never lose early moves!
+  if (room.chat.length > 1500) {
+    room.chat = room.chat.slice(-1500);
   }
 }
 
@@ -183,6 +187,44 @@ function getWhiteEvalCp(chess) {
   return chess.turn() === 'w' ? raw : -raw;
 }
 
+function formatExportMarkdown(room) {
+  const phase = getPhase(room.authority);
+  const career = loadCareer();
+  const lines = [
+    `# LivingChess — Хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
+    `- **Модель совета**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
+    `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
+    `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
+    `- **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Override: ${room.stats.forceOverrides}) | **Перехваты штурвала**: ${room.stats.takeovers} | **Оправданные жертвы**: ${room.stats.vindicatedSacrifices}`,
+    `- **Потрачено токенов на всю партию**: ${room.stats.totalTokens}`,
+    '',
+    '## PGN',
+    '```',
+    room.chess.pgn() || '(нет ходов)',
+    '```',
+    '',
+    '## Диалог с фигурами',
+    ...room.chat.map((m) => {
+      const q = m.replyTo?.text ? ` *(ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
+      return `- **${m.sender}**${q}: ${m.text}${m.lesson ? ` *(Урок: ${m.lesson})*` : ''}`;
+    })
+  ];
+  return lines.join('\n');
+}
+
+function saveMatchLogToDisk(room) {
+  try {
+    fs.mkdirSync(MATCHES_DIR, { recursive: true });
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filename = `match_${ts}.md`;
+    const fullPath = path.join(MATCHES_DIR, filename);
+    fs.writeFileSync(fullPath, formatExportMarkdown(room), 'utf8');
+    return { filename, fullPath };
+  } catch {
+    return null;
+  }
+}
+
 function maybeRecordCareer(room) {
   const status = getGameStatus(room.chess);
   if (status.over && !room.careerRecorded && room.id === 'default') {
@@ -191,6 +233,8 @@ function maybeRecordCareer(room) {
       vindicated: room.stats.vindicatedSacrifices,
       takeovers: room.stats.takeovers
     });
+    const saved = saveMatchLogToDisk(room);
+    if (saved) room.lastSavedLogPath = saved.fullPath;
   }
 }
 
@@ -778,29 +822,20 @@ app.post('/api/undo', (req, res) => {
 
 app.get('/api/export', (req, res) => {
   const room = getRoom(req.query.room || 'default');
-  const phase = getPhase(room.authority);
-  const career = loadCareer();
-  const lines = [
-    `# LivingChess — Хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
-    `- **Модель совета**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
-    `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
-    `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
-    `- **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Override: ${room.stats.forceOverrides}) | **Перехваты штурвала**: ${room.stats.takeovers} | **Оправданные жертвы**: ${room.stats.vindicatedSacrifices}`,
-    `- **Потрачено токенов на всю партию**: ${room.stats.totalTokens}`,
-    '',
-    '## PGN',
-    '```',
-    room.chess.pgn() || '(нет ходов)',
-    '```',
-    '',
-    '## Диалог с фигурами',
-    ...room.chat.map((m) => {
-      const q = m.replyTo?.text ? ` *(ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
-      return `- **${m.sender}**${q}: ${m.text}${m.lesson ? ` *(Урок: ${m.lesson})*` : ''}`;
-    })
-  ];
+  const md = formatExportMarkdown(room);
+  const ts = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-  res.send(lines.join('\n'));
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="living-chess-${ts}.md"`);
+  }
+  res.send(md);
+});
+
+app.post('/api/export/save', (req, res) => {
+  const room = getRoom(req.body?.roomId || 'default');
+  const saved = saveMatchLogToDisk(room);
+  if (!saved) return res.status(500).json({ error: 'Не удалось сохранить лог на диск' });
+  res.json(saved);
 });
 
 function getLanIps() {

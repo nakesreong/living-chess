@@ -547,8 +547,24 @@
     renderAll();
   }
 
-  function downloadLog() {
-    window.open('/api/export', '_blank');
+  async function openLogModal() {
+    const statusEl = $('logStatus');
+    statusEl.classList.add('hidden');
+    $('logViewer').value = 'Загружаем хронику партии…';
+    $('logModal').classList.remove('hidden');
+    try {
+      const res = await fetch('/api/export');
+      const md = await res.text();
+      $('logViewer').value = md;
+    } catch (err) {
+      $('logViewer').value = `Ошибка загрузки лога: ${err.message}`;
+    }
+  }
+
+  function showLogStatus(msg) {
+    const el = $('logStatus');
+    el.textContent = msg;
+    el.classList.remove('hidden');
   }
 
   // --- Wire Events ---
@@ -601,8 +617,45 @@
     renderAll();
   });
   $('btnNewGame').addEventListener('click', startNewGame);
-  $('btnExport').addEventListener('click', downloadLog);
-  $('btnGameOverExport').addEventListener('click', downloadLog);
+  $('btnExport').addEventListener('click', openLogModal);
+  $('btnGameOverExport').addEventListener('click', openLogModal);
+  $('btnCloseLog').addEventListener('click', () => $('logModal').classList.add('hidden'));
+
+  $('btnCopyLog').addEventListener('click', async () => {
+    const text = $('logViewer').value;
+    try {
+      await navigator.clipboard.writeText(text);
+      showLogStatus('✓ Весь лог скопирован в буфер обмена!');
+    } catch {
+      $('logViewer').select();
+      document.execCommand('copy');
+      showLogStatus('✓ Скопировано!');
+    }
+  });
+
+  $('btnDownloadMdLog').addEventListener('click', () => {
+    const text = $('logViewer').value;
+    const ts = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `living-chess-${ts}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showLogStatus(`✓ Файл living-chess-${ts}.md отправлен на скачивание!`);
+  });
+
+  $('btnSaveDiskLog').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/export/save', { method: 'POST', body: JSON.stringify({}) });
+      showLogStatus(`✓ Сохранено на диск: ${res.fullPath}`);
+    } catch (err) {
+      showLogStatus(`Ошибка сохранения: ${err.message}`);
+    }
+  });
   $('btnGameOverNew').addEventListener('click', startNewGame);
 
   $('btnSound').addEventListener('click', () => {
