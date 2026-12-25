@@ -1,15 +1,15 @@
 /**
- * Crisp inline Staunton SVG Chess Pieces (high contrast, mobile-sharp, zero external CDN needed)
+ * Built-in 2D Piece Skin Packs (registered into LivingThemes.PIECE_SKINS).
+ *
+ * Want to drop custom AI-generated 2D sprites (PNG/WebP)?
+ * Register a skin with `type: 'image', baseUrl: '/skins/my-pack/', ext: 'png'`
+ * naming files wk.png, wq.png, wr.png, wb.png, wn.png, wp.png, bk.png...
+ *
+ * Want to drop AI-generated 3D meshes (GLB/GLTF)?
+ * Register a skin with `type: 'mesh3d', baseUrl: '/skins/my-3d/'` for BoardRenderer3D!
  */
-window.CHESS_SVG = (function () {
-  function wrap(body, isWhite) {
-    const fill = isWhite ? '#fffaf0' : '#1b1918';
-    const stroke = isWhite ? '#241c15' : '#090807';
-    const accent = isWhite ? '#241c15' : '#d6c4a8';
-    return `<svg viewBox="0 0 45 45" class="piece-svg ${isWhite ? 'piece-w' : 'piece-b'}" aria-hidden="true">${body(fill, stroke, accent)}</svg>`;
-  }
-
-  const shapes = {
+(function () {
+  const STAUNTON_SHAPES = {
     k: (f, s, a) => `
       <g fill="none" stroke="${s}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M22.5 11.63V6M20 8h5" stroke="${s}" stroke-width="1.8"/>
@@ -53,11 +53,60 @@ window.CHESS_SVG = (function () {
         fill="${f}" stroke="${s}" stroke-width="1.5" stroke-linecap="round"/>`
   };
 
-  const cache = {};
-  for (const color of ['w', 'b']) {
-    for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
-      cache[`${color}${type}`] = wrap(shapes[type], color === 'w');
+  function makeStauntonPack(id, name, palette) {
+    const cache = {};
+    for (const color of ['w', 'b']) {
+      const p = palette[color];
+      for (const type of ['k', 'q', 'r', 'b', 'n', 'p']) {
+        cache[`${color}${type}`] = `<svg viewBox="0 0 45 45" class="piece-svg piece-${color}" aria-hidden="true">${STAUNTON_SHAPES[type](p.fill, p.stroke, p.accent)}</svg>`;
+      }
     }
+    return {
+      id,
+      name,
+      type: 'svg',
+      rendererKind: '2d',
+      renderPiece(color, type) {
+        return cache[`${color}${type}`] || '';
+      }
+    };
   }
-  return cache;
+
+  // 1. Classic Ivory & Obsidian Staunton
+  const classic = makeStauntonPack('staunton_classic', 'Классика (Слоновая кость)', {
+    w: { fill: '#fffaf0', stroke: '#241c15', accent: '#241c15' },
+    b: { fill: '#1b1918', stroke: '#090807', accent: '#d6c4a8' }
+  });
+
+  // 2. Royal Brass & Blued Steel
+  const brass = makeStauntonPack('staunton_brass', 'Латунь и Воронёная Сталь', {
+    w: { fill: '#f6d88b', stroke: '#4a310a', accent: '#6b4710' },
+    b: { fill: '#1f2937', stroke: '#0b0f17', accent: '#f59e0b' }
+  });
+
+  // 3. Cyber Neon Tokens (distinctive geometric contrast for dark theme / mobile)
+  const GLYPHS = { k: '♔', q: '♕', r: '♖', b: '♗', n: '♘', p: '♙' };
+  const cyber = {
+    id: 'cyber_tokens',
+    name: 'Кибер-Жетоны (Высокий контраст)',
+    type: 'svg',
+    rendererKind: '2d',
+    renderPiece(color, type) {
+      const isW = color === 'w';
+      const bg = isW ? '#1e293b' : '#090b10';
+      const ring = isW ? '#38bdf8' : '#f43f5e';
+      const fg = isW ? '#f8fafc' : '#fda4af';
+      return `<svg viewBox="0 0 45 45" class="piece-svg piece-${color}" aria-hidden="true">
+        <circle cx="22.5" cy="22.5" r="18.5" fill="${bg}" stroke="${ring}" stroke-width="2.4"/>
+        <circle cx="22.5" cy="22.5" r="14.5" fill="none" stroke="${ring}" stroke-opacity="0.32" stroke-width="1"/>
+        <text x="22.5" y="29.5" text-anchor="middle" font-size="22" fill="${fg}" font-family="Segoe UI Symbol, sans-serif">${GLYPHS[type] || '?'}</text>
+      </svg>`;
+    }
+  };
+
+  if (window.LivingThemes) {
+    window.LivingThemes.registerPieceSkin(classic);
+    window.LivingThemes.registerPieceSkin(brass);
+    window.LivingThemes.registerPieceSkin(cyber);
+  }
 })();

@@ -12,6 +12,10 @@
   --sky: #38bdf8;
   --sq-light: #e7d7bd;
   --sq-dark: #9c724d;
+  --coord-light: #7c5838;
+  --coord-dark: #ebd9be;
+  --frame-bg: linear-gradient(145deg, #2b241d, #191512);
+  --frame-border: #3c332a;
   --sq-sel: rgba(234, 179, 8, 0.52);
   --sq-last-w: rgba(251, 191, 36, 0.34);
   --sq-last-b: rgba(56, 189, 248, 0.3);
@@ -354,8 +358,8 @@ html, body {
 /* Board */
 .board-frame {
   padding: 6px;
-  background: linear-gradient(145deg, #2b241d, #191512);
-  border: 1px solid #3c332a;
+  background: var(--frame-bg);
+  border: 1px solid var(--frame-border);
   border-radius: 14px;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.52);
 }
@@ -368,6 +372,12 @@ html, body {
   overflow: hidden;
   touch-action: manipulation;
   user-select: none;
+}
+
+.board-mount {
+  position: relative;
+  width: 100%;
+  height: 100%;
 }
 
 .chess-board {
@@ -441,8 +451,8 @@ html, body {
 
 .coord-rank { top: 2px; left: 3px; }
 .coord-file { bottom: 1px; right: 3px; }
-.square.light .coord-rank, .square.light .coord-file { color: #7c5838; }
-.square.dark .coord-rank, .square.dark .coord-file { color: #ebd9be; }
+.square.light .coord-rank, .square.light .coord-file { color: var(--coord-light); }
+.square.dark .coord-rank, .square.dark .coord-file { color: var(--coord-dark); }
 
 .piece-wrap {
   position: relative;
@@ -459,9 +469,10 @@ html, body {
   transform: scale(1.08);
 }
 
-.piece-svg {
+.piece-svg, .piece-img {
   width: 100%;
   height: 100%;
+  object-fit: contain;
   filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.42));
 }
 
@@ -879,6 +890,12 @@ html, body {
 .modal-card h3 {
   margin: 0;
   font-size: 17px;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 
 .field {

@@ -1,5 +1,8 @@
 /**
- * LivingChess Frontend — Tap-to-move + Drag-and-Drop + SVG Arrows + Veto Negotiation
+ * LivingChess Pure Game & Council Controller
+ *
+ * Completely decoupled from board visuals (2D DOM/SVG vs custom sprites vs future 3D Three.js).
+ * Pushes immutable ViewSnapshots into the active BoardRenderer mounted inside #boardMount.
  */
 
 (function () {
@@ -12,16 +15,18 @@
     game: null,
     selectedSq: null,
     busy: false,
-    arrows: [], // [{ from, to, color, dashed }]
-    pendingPromo: null, // { from, to }
+    arrows: [],
+    pendingPromo: null,
     apiKey: localStorage.getItem('living_chess_api_key') || '',
+    themeId: localStorage.getItem('living_chess_theme') || 'walnut',
+    skinId: localStorage.getItem('living_chess_skin') || 'staunton_classic',
+    rendererId: localStorage.getItem('living_chess_renderer') || 'dom-2d',
+    activeRenderer: null,
     lastGameOverShown: null
   };
 
-  // DOM refs
   const $ = (id) => document.getElementById(id);
-  const chessBoard = $('chessBoard');
-  const arrowLayer = $('arrowLayer');
+  const boardMount = $('boardMount');
   const thinkingOverlay = $('thinkingOverlay');
   const thinkingText = $('thinkingText');
   const vetoPanel = $('vetoPanel');
@@ -49,8 +54,7 @@
         } else {
           const sq = FILES[c] + RANKS[r];
           const color = ch === ch.toUpperCase() ? 'w' : 'b';
-          const type = ch.toLowerCase();
-          grid[sq] = { color, type };
+          grid[sq] = { color, type: ch.toLowerCase() };
           c++;
         }
       }
@@ -71,9 +75,40 @@
     thinkingOverlay.classList.toggle('hidden', !on);
   }
 
-  function renderArrows() {
+  // --- Pluggable Renderer Lifecycle ---
+
+  function mountRenderer(rendererId) {
+    if (state.activeRenderer) {
+      state.activeRenderer.destroy();
+      state.activeRenderer = null;
+    }
+    const desc = window.BoardRenderers.get(rendererId);
+    state.rendererId = desc.id;
+    state.activeRenderer = desc.create(boardMount, {
+      onSquareClick: handleSquareClick,
+      onSquareSelect: (sq, fromDrag) => {
+        if (state.busy || !state.game || state.game.status?.over) return;
+        if (state.game.legalMoves[sq]) {
+          state.selectedSq = sq;
+          if (fromDrag) setTimeout(() => renderBoard(), 0);
+          else renderBoard();
+        }
+      },
+      onMoveAttempt: (from, to) => {
+        if (!state.busy && state.game && !state.game.status?.over) {
+          tryPlayerMove(from, to);
+        }
+      }
+    });
+    state.activeRenderer.mount();
+  }
+
+  function buildBoardSnapshot() {
+    if (!state.game) return null;
+    const grid = parseFenBoard(state.game.fen);
+    const legalTargets = state.selectedSq ? (state.game.legalMoves[state.selectedSq] || []) : [];
+    const veto = state.game.pendingVeto;
     const arrows = [...state.arrows];
-    const veto = state.game?.pendingVeto;
     if (veto) {
       if (veto.suggestedMove) {
         arrows.push({ from: veto.suggestedMove.from, to: veto.suggestedMove.to, color: '#34d399', dashed: false });
@@ -83,127 +118,33 @@
       }
     }
 
-    if (arrows.length === 0) {
-      arrowLayer.innerHTML = '';
-      return;
-    }
-
-    const defs = `
-      <defs>
-        <marker id="ah-green" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
-          <path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="#34d399" />
-        </marker>
-        <marker id="ah-red" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
-          <path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="#f43f5e" />
-        </marker>
-        <marker id="ah-gold" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
-          <path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="#eab308" />
-        </marker>
-      </defs>`;
-
-    const lines = arrows.map((a) => {
-      const fx = (FILES.indexOf(a.from[0]) + 0.5) * 100;
-      const fy = (RANKS.indexOf(a.from[1]) + 0.5) * 100;
-      const tx = (FILES.indexOf(a.to[0]) + 0.5) * 100;
-      const ty = (RANKS.indexOf(a.to[1]) + 0.5) * 100;
-      const dx = tx - fx;
-      const dy = ty - fy;
-      const len = Math.hypot(dx, dy) || 1;
-      const ex = tx - (dx / len) * 20;
-      const ey = ty - (dy / len) * 20;
-      const marker = a.color === '#f43f5e' ? 'url(#ah-red)' : a.color === '#eab308' ? 'url(#ah-gold)' : 'url(#ah-green)';
-      const dash = a.dashed ? 'stroke-dasharray="16 10"' : '';
-      return `<line x1="${fx}" y1="${fy}" x2="${ex}" y2="${ey}" stroke="${a.color}" stroke-width="14" stroke-linecap="round" stroke-opacity="0.82" ${dash} marker-end="${marker}" />`;
-    });
-
-    arrowLayer.innerHTML = defs + lines.join('');
+    return {
+      fen: state.game.fen,
+      grid,
+      selectedSq: state.selectedSq,
+      legalTargets,
+      lastWhiteMove: state.game.lastWhiteMove,
+      lastBlackMove: state.game.lastBlackMove,
+      checkKingSq: state.game.status?.inCheck ? findKingSquare(grid, state.game.status.turn) : null,
+      vetoSq: veto ? veto.from : null,
+      arrows,
+      busy: state.busy,
+      gameOver: Boolean(state.game.status?.over),
+      skin: window.LivingThemes.getPieceSkin(state.skinId),
+      theme: window.LivingThemes.BOARD_THEMES[state.themeId] || window.LivingThemes.BOARD_THEMES.walnut
+    };
   }
 
   function renderBoard() {
-    if (!state.game) return;
-    const grid = parseFenBoard(state.game.fen);
-    const legalFromSelected = state.selectedSq ? (state.game.legalMoves[state.selectedSq] || []) : [];
-    const legalMap = new Map();
-    for (const m of legalFromSelected) legalMap.set(m.to, m);
-
-    const lastW = state.game.lastWhiteMove;
-    const lastB = state.game.lastBlackMove;
-    const veto = state.game.pendingVeto;
-    const checkKingSq = state.game.status?.inCheck ? findKingSquare(grid, state.game.status.turn) : null;
-
-    chessBoard.innerHTML = '';
-    for (let r = 0; r < 8; r++) {
-      for (let c = 0; c < 8; c++) {
-        const sq = FILES[c] + RANKS[r];
-        const isLight = (r + c) % 2 === 0;
-        const cell = document.createElement('div');
-        cell.className = `square ${isLight ? 'light' : 'dark'}`;
-        cell.dataset.sq = sq;
-
-        if (sq === state.selectedSq) cell.classList.add('selected');
-        if (lastW && (sq === lastW.from || sq === lastW.to)) cell.classList.add('last-white');
-        if (lastB && (sq === lastB.from || sq === lastB.to)) cell.classList.add('last-black');
-        if (sq === checkKingSq) cell.classList.add('in-check');
-        if (veto && sq === veto.from) cell.classList.add('veto-sq');
-
-        if (c === 0) {
-          const rankLbl = document.createElement('span');
-          rankLbl.className = 'coord-rank';
-          rankLbl.textContent = RANKS[r];
-          cell.appendChild(rankLbl);
-        }
-        if (r === 7) {
-          const fileLbl = document.createElement('span');
-          fileLbl.className = 'coord-file';
-          fileLbl.textContent = FILES[c];
-          cell.appendChild(fileLbl);
-        }
-
-        const piece = grid[sq];
-        if (piece) {
-          const wrap = document.createElement('div');
-          wrap.className = 'piece-wrap';
-          wrap.innerHTML = window.CHESS_SVG[`${piece.color}${piece.type}`] || '';
-          if (piece.color === 'w' && !state.busy && !state.game.status?.over) {
-            wrap.draggable = true;
-            wrap.addEventListener('dragstart', (e) => {
-              state.selectedSq = sq;
-              e.dataTransfer.setData('text/plain', sq);
-              setTimeout(() => renderBoard(), 0);
-            });
-          }
-          cell.appendChild(wrap);
-        }
-
-        const legal = legalMap.get(sq);
-        if (legal) {
-          const marker = document.createElement('div');
-          marker.className = piece ? 'legal-ring' : 'legal-dot';
-          cell.appendChild(marker);
-        }
-
-        cell.addEventListener('click', () => handleSquareClick(sq, grid));
-        cell.addEventListener('dragover', (e) => {
-          if (legalMap.has(sq)) e.preventDefault();
-        });
-        cell.addEventListener('drop', (e) => {
-          e.preventDefault();
-          const fromSq = e.dataTransfer.getData('text/plain') || state.selectedSq;
-          if (fromSq && fromSq !== sq) {
-            tryPlayerMove(fromSq, sq);
-          }
-        });
-
-        chessBoard.appendChild(cell);
-      }
-    }
-
-    renderArrows();
+    if (!state.activeRenderer || !state.game) return;
+    state.activeRenderer.render(buildBoardSnapshot());
   }
 
-  function handleSquareClick(sq, grid) {
-    if (state.busy || !state.game || state.game.status?.over) return;
+  // --- Pure Game Interaction Logic ---
 
+  function handleSquareClick(sq) {
+    if (state.busy || !state.game || state.game.status?.over) return;
+    const grid = parseFenBoard(state.game.fen);
     const clickedPiece = grid[sq];
     const legalFromSelected = state.selectedSq ? (state.game.legalMoves[state.selectedSq] || []) : [];
     const targetLegal = legalFromSelected.find((m) => m.to === sq);
@@ -228,7 +169,6 @@
     const matching = legalList.filter((m) => m.to === to);
     if (matching.length === 0) return;
 
-    // Check if pawn promotion
     if (matching.some((m) => m.promotion)) {
       state.pendingPromo = { from, to };
       $('promoModal').classList.remove('hidden');
@@ -254,14 +194,9 @@
       if (res.verdict === 'veto') {
         window.ChessSound.veto();
       } else {
-        if (res.whiteMove?.captured || res.blackMove?.captured) {
-          window.ChessSound.capture();
-        } else {
-          window.ChessSound.move();
-        }
-        if (res.state.status?.inCheck) {
-          window.ChessSound.check();
-        }
+        if (res.whiteMove?.captured || res.blackMove?.captured) window.ChessSound.capture();
+        else window.ChessSound.move();
+        if (res.state.status?.inCheck) window.ChessSound.check();
       }
 
       renderAll();
@@ -272,6 +207,8 @@
       renderBoard();
     }
   }
+
+  // --- HUD & War Room UI ---
 
   function renderBanner() {
     const banner = $('boardBanner');
@@ -364,7 +301,6 @@
 
       const body = document.createElement('div');
       body.textContent = m.text;
-
       div.appendChild(head);
       div.appendChild(body);
 
@@ -374,7 +310,6 @@
         l.textContent = `💡 ${m.lesson}`;
         div.appendChild(l);
       }
-
       chatFeed.appendChild(div);
     }
     chatFeed.scrollTop = chatFeed.scrollHeight;
@@ -415,7 +350,6 @@
     $('capturedByWhite').textContent = (g.captured?.capturedByWhite || []).map((t) => UNICODE_CAP[t] || '').join('');
     $('capturedByBlack').textContent = (g.captured?.capturedByBlack || []).map((t) => UNICODE_CAP[t] || '').join('');
 
-    // Show game over modal once per finished FEN
     if (g.status?.over && state.lastGameOverShown !== g.fen) {
       state.lastGameOverShown = g.fen;
       const title =
@@ -486,9 +420,7 @@
           dashed: false
         });
       }
-      if (res.executedFromPersuasion) {
-        window.ChessSound.accept();
-      }
+      if (res.executedFromPersuasion) window.ChessSound.accept();
       renderAll();
     } catch (err) {
       alert(err.message);
@@ -575,8 +507,21 @@
     });
   });
 
-  // Settings Modal
+  // Live instant preview when picking Theme / Skin in Settings!
+  $('selTheme').addEventListener('change', (e) => {
+    state.themeId = e.target.value;
+    window.LivingThemes.applyBoardTheme(state.themeId);
+    renderBoard();
+  });
+  $('selSkin').addEventListener('change', (e) => {
+    state.skinId = e.target.value;
+    renderBoard();
+  });
+
   $('btnSettings').addEventListener('click', () => {
+    $('selTheme').value = state.themeId;
+    $('selSkin').value = state.skinId;
+    $('selRenderer').value = state.rendererId;
     $('selBotLevel').value = state.game.botLevel;
     $('selModel').value = state.game.model;
     $('selPerception').value = state.game.perception;
@@ -593,6 +538,19 @@
     const botLevel = $('selBotLevel').value;
     const model = $('selModel').value;
     const perception = $('selPerception').value;
+    const nextRenderer = $('selRenderer').value;
+
+    state.themeId = $('selTheme').value;
+    state.skinId = $('selSkin').value;
+    localStorage.setItem('living_chess_theme', state.themeId);
+    localStorage.setItem('living_chess_skin', state.skinId);
+    localStorage.setItem('living_chess_renderer', nextRenderer);
+    window.LivingThemes.applyBoardTheme(state.themeId);
+
+    if (nextRenderer !== state.rendererId) {
+      mountRenderer(nextRenderer);
+    }
+
     state.apiKey = $('inpApiKey').value.trim();
     if (state.apiKey) localStorage.setItem('living_chess_api_key', state.apiKey);
     else localStorage.removeItem('living_chess_api_key');
@@ -607,11 +565,22 @@
 
   // Bootstrap
   async function init() {
+    window.LivingThemes.applyBoardTheme(state.themeId);
+    mountRenderer(state.rendererId);
+
+    $('selTheme').innerHTML = window.LivingThemes.listThemes()
+      .map((t) => `<option value="${t.id}">${t.name}</option>`)
+      .join('');
+    $('selSkin').innerHTML = window.LivingThemes.listPieceSkins()
+      .map((s) => `<option value="${s.id}">${s.name}</option>`)
+      .join('');
+    $('selRenderer').innerHTML = window.BoardRenderers.list()
+      .map((r) => `<option value="${r.id}">${r.name}</option>`)
+      .join('');
+
     state.meta = await api('/api/meta');
-    const selBot = $('selBotLevel');
-    selBot.innerHTML = state.meta.botLevels.map((b) => `<option value="${b.id}">${b.name}</option>`).join('');
-    const selModel = $('selModel');
-    selModel.innerHTML = state.meta.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join('');
+    $('selBotLevel').innerHTML = state.meta.botLevels.map((b) => `<option value="${b.id}">${b.name}</option>`).join('');
+    $('selModel').innerHTML = state.meta.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join('');
 
     state.game = await api('/api/state');
     renderAll();

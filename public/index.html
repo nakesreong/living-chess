@@ -64,11 +64,10 @@
           </div>
         </div>
 
-        <!-- Chess Board Container -->
+        <!-- Chess Board Container (mounted by active Pluggable Renderer: 2D now, 3D ready) -->
         <div class="board-frame">
           <div class="board-wrapper" id="boardWrapper">
-            <div class="chess-board" id="chessBoard" aria-label="Шахматная доска"></div>
-            <svg class="arrow-layer" id="arrowLayer" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            <div class="board-mount" id="boardMount"></div>
             <div class="thinking-overlay hidden" id="thinkingOverlay">
               <div class="spinner"></div>
               <span id="thinkingText">Фигуры совещаются…</span>
@@ -169,6 +168,22 @@
         <button class="icon-btn" id="btnCloseSettings">✕</button>
       </div>
 
+      <div class="field-grid">
+        <div class="field">
+          <label for="selTheme">Тема доски и стола</label>
+          <select id="selTheme"></select>
+        </div>
+        <div class="field">
+          <label for="selSkin">Шкурка фигур (2D / Спрайты)</label>
+          <select id="selSkin"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="selRenderer">Движок рендера (отделён от логики)</label>
+        <select id="selRenderer"></select>
+      </div>
+
       <div class="field">
         <label for="selBotLevel">Противник за чёрных (локальный бот, 0 токенов)</label>
         <select id="selBotLevel"></select>
@@ -212,7 +227,11 @@
     </div>
   </div>
 
+  <script src="/themes/registry.js"></script>
   <script src="/pieces.js"></script>
+  <script src="/renderers/interface.js"></script>
+  <script src="/renderers/board2d.js"></script>
+  <script src="/renderers/board3d_stub.js"></script>
   <script src="/sound.js"></script>
   <script src="/app.js"></script>
 </body>
