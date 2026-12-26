@@ -14,7 +14,7 @@
  *   node scripts/chess_cli.mjs mode <bridge|micro|classic> [--profile default|claude]
  */
 
-const fs = require('fs');
+import fs from 'fs';
 
 function parseArgs(argv) {
   const args = { _: [] };
