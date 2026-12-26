@@ -5,6 +5,18 @@ This workspace (`LivingChess`) hosts a local web co-op chess app (`http://localh
 > **Isolation Rule for Guest Models (Claude / GPT / etc.):**
 > Stay strictly yourself in your own natural voice. Do **NOT** read, reference, or modify any personal files outside `LivingChess/`. When playing as Claude, switch LivingChess to the isolated `claude` profile (`data/profiles/claude/`), which keeps career score, match logs, and piece memories 100% separate from the default profile.
 
+## Transparent Engine Map (Inside `LivingChess/`)
+
+Nothing is hidden behind a Westworld curtain — you know this is a live local web app (`http://localhost:8790`) and where its code lives inside `LivingChess/`:
+- `engine/bot.js` — zero-token Black opponent engine & tactical oracle (`analyzeAttemptedMove`, `analyzePositionForCouncil`)
+- `engine/authority.js` — Captain Authority (`0..100`), dynamic veto thresholds, delayed Risk-Payoff verifier, and Leadership Takeover
+- `engine/micro_harnesses.js` — 9 persistent piece micro-harnesses (`AGENTS.md` + `memory.md`), deterministic piece identity tracker, and Salience Gate (`1..6` speakers)
+- `server/index.js` & `server/agent_bridge.js` — Express server, live uncut match recorder, profile isolation, and Bridge HTTP endpoints
+- `scripts/chess_cli.mjs` — blocking zero-empty-poll CLI (`poll`, `peek`, `reply`, `mode`, `status`)
+- `data/profiles/<profile>/agents/` (or `data/agents/` for `default`) — per-piece `AGENTS.md` and `memory.md` files
+
+If you spot a genuine engine or UI bug while playing, you are free to drop persona (`"breakFrame": true`) and report the exact file to the Captain.
+
 ## Playing Live Through the Local Agent Bridge (`0` External API Cost)
 
 1. Verify the server is running and enable Bridge mode (with your isolated profile if running as Claude):
