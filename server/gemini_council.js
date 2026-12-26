@@ -5,38 +5,11 @@
  * per player turn, with strict legal-move validation via chess.js and graceful offline fallback.
  */
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { Chess } = require('chess.js');
 const { PIECE_ROSTER, describePiece } = require('../engine/personalities');
 const { pieceRuShort } = require('../engine/bot');
 const { getPhase, classifyByAuthority } = require('../engine/authority');
-
-const DEFAULT_KEY_FILE =
-  process.env.GEMINI_KEY_FILE ||
-  path.join(os.homedir(), 'Documents', 'Gemini_Conversations', 'gemini_key_free.txt');
-
-// Curated Gemini models verified live on free tier (ordered by speed + chess strength)
-const AVAILABLE_MODELS = [
-  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (~1с, умный дефолт)', thinkingMode: 'level_minimal' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с, стабильный)', thinkingMode: 'budget_off' },
-  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (~0.8с, супербыстрый)', thinkingMode: 'none' },
-  { id: 'gemini-4-helium', label: 'Gemini 4 Helium (#1 Chess Elo ~1862, думает долго)', thinkingMode: 'level_low' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', thinkingMode: 'none' }
-];
-
-function loadDefaultApiKey() {
-  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY.trim();
-  try {
-    if (fs.existsSync(DEFAULT_KEY_FILE)) {
-      return fs.readFileSync(DEFAULT_KEY_FILE, 'utf8').trim();
-    }
-  } catch {
-    // Ignore read error
-  }
-  return '';
-}
+const { AVAILABLE_MODELS, loadDefaultApiKey, callModelJson } = require('./llm_providers');
 
 function getAsciiBoard(fen) {
   const chess = new Chess(fen);
@@ -49,83 +22,8 @@ function buildRosterBrief() {
     .join('\n');
 }
 
-function buildGenerationConfig(modelId, maxOutputTokens = 2048, temperature = 0.78) {
-  const cfg = {
-    responseMimeType: 'application/json',
-    temperature,
-    maxOutputTokens
-  };
-  const info = AVAILABLE_MODELS.find((m) => m.id === modelId);
-  if (info?.thinkingMode === 'budget_off') {
-    cfg.thinkingConfig = { thinkingBudget: 0 };
-  } else if (info?.thinkingMode === 'level_low') {
-    cfg.thinkingConfig = { thinkingLevel: 'low' };
-  } else if (info?.thinkingMode === 'level_minimal') {
-    cfg.thinkingConfig = { thinkingLevel: 'minimal' };
-  }
-  return cfg;
-}
-
-async function callGeminiJson({ apiKey, model, systemInstruction, userPrompt, timeoutMs = 20000 }) {
-  const key = (apiKey || '').trim() || loadDefaultApiKey();
-  if (!key) {
-    throw new Error('NO_API_KEY');
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-  const payload = {
-    systemInstruction: { parts: [{ text: systemInstruction }] },
-    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    generationConfig: buildGenerationConfig(model)
-  };
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  const t0 = Date.now();
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`HTTP_${res.status}: ${text.slice(0, 220)}`);
-    }
-    const data = JSON.parse(text);
-    const raw = data?.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === 'string')?.text || '';
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    return {
-      parsed,
-      latencyMs: Date.now() - t0,
-      modelUsed: model,
-      usage: data.usageMetadata || {}
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function callWithFallback({ apiKey, model, systemInstruction, userPrompt }) {
-  const primary = model || 'gemini-3-flash-preview';
-  const chain = [primary];
-  if (primary !== 'gemini-3-flash-preview') chain.push('gemini-3-flash-preview');
-  if (primary !== 'gemini-2.5-flash') chain.push('gemini-2.5-flash');
-  if (primary !== 'gemini-3.1-flash-lite') chain.push('gemini-3.1-flash-lite');
-
-  let lastErr = null;
-  for (const m of chain) {
-    try {
-      const timeoutMs = m.includes('helium') ? 45000 : 15000;
-      return await callGeminiJson({ apiKey, model: m, systemInstruction, userPrompt, timeoutMs });
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr || new Error('GEMINI_FAILED');
+async function callWithFallback({ apiKey, model, localBaseUrl, localModel, systemInstruction, userPrompt }) {
+  return callModelJson({ apiKey, model, localBaseUrl, localModel, systemInstruction, userPrompt });
 }
 
 function resolveLegalSuggestion(fen, sanOrUci) {

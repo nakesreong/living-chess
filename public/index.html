@@ -107,10 +107,11 @@
 
         <!-- Quick Tactical Action Row -->
         <div class="action-row">
-          <button class="btn btn-secondary" id="btnHint">💡 Спросить совет</button>
+          <button class="btn btn-secondary" id="btnHint">💡 Совет</button>
           <button class="btn btn-secondary" id="btnUndo">⏪ Откат</button>
           <button class="btn btn-secondary" id="btnNewGame">🔄 Новая</button>
-          <button class="btn btn-ghost" id="btnExport" title="Скачать PGN и диалог в Markdown">📄 Лог</button>
+          <button class="btn btn-ghost" id="btnAgents" title="Микрохарнессы (AGENTS.md и память фигур)">🧠 Память</button>
+          <button class="btn btn-ghost" id="btnExport" title="Полная хроника партии и архив">📄 Лог</button>
         </div>
       </section>
 
@@ -205,16 +206,53 @@
         <select id="selBotLevel"></select>
       </div>
 
-      <div class="field">
-        <label for="selModel">Модель Gemini для Совета Фигур</label>
-        <select id="selModel"></select>
+      <div class="field-grid">
+        <div class="field">
+          <label for="selArchitecture">Архитектура сознания</label>
+          <select id="selArchitecture"></select>
+        </div>
+        <div class="field" id="fieldMaxSpeakers">
+          <label for="selMaxSpeakers">Спикеров за ход (Salience Gate)</label>
+          <select id="selMaxSpeakers">
+            <option value="1">1 (только главная фигура)</option>
+            <option value="2">2 (главная + 1 сосед)</option>
+            <option value="3">3 (компактный совет)</option>
+            <option value="4" selected>4 (живой базар, дефолт)</option>
+            <option value="5">5 (шумный штаб)</option>
+            <option value="6">6 (максимум споров)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="selModel">Главный мозг (тронутая / Король)</label>
+          <select id="selModel"></select>
+        </div>
+        <div class="field" id="fieldCommentatorModel">
+          <label for="selCommentatorModel">Мозг комментаторов (соседи)</label>
+          <select id="selCommentatorModel"></select>
+        </div>
+      </div>
+
+      <div class="local-llm-box hidden" id="localLlmBox">
+        <div class="field-grid">
+          <div class="field">
+            <label for="inpLocalBaseUrl">Локальный URL (Ollama / LM Studio)</label>
+            <input type="text" id="inpLocalBaseUrl" placeholder="http://localhost:11434/v1" />
+          </div>
+          <div class="field">
+            <label for="inpLocalModel">Имя локальной модели</label>
+            <input type="text" id="inpLocalModel" placeholder="gemma3:4b" />
+          </div>
+        </div>
       </div>
 
       <div class="field">
         <label for="selPerception">Восприятие доски у фигур</label>
         <select id="selPerception">
-          <option value="eyes">Зрячий мозг (точные факты + Gemini, 0 галлюцинаций)</option>
-          <option value="pure">Чистый LLM (только FEN/доска, режим бенчмарка)</option>
+          <option value="eyes">Зрячий мозг (точные факты + LLM, 0 галлюцинаций)</option>
+          <option value="pure">Чистый LLM (без подсказок + тул «подсмотреть в движок»)</option>
         </select>
       </div>
 
@@ -239,6 +277,36 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="btnGameOverExport">📄 Лог партии</button>
         <button class="btn btn-primary" id="btnGameOverNew">🔄 Новая партия</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Micro-Harness Memory & AGENTS.md Inspector Modal -->
+  <div class="modal-backdrop hidden" id="agentsModal">
+    <div class="modal-card agents-card">
+      <div class="modal-head">
+        <div>
+          <h3>🧠 Микрохарнессы фигур (AGENTS.md + memory.md)</h3>
+          <span class="council-sub">Живые досье в data/agents/ · Король e1 — постоянный напарник</span>
+        </div>
+        <button class="icon-btn" id="btnCloseAgents">✕</button>
+      </div>
+      <div class="agent-tabs" id="agentTabs"></div>
+      <div class="agent-toolbar">
+        <div class="agent-active-info">
+          <strong id="agentTitle">Король e1</strong>
+          <span class="agent-role-pill" id="agentRoleBadge">Постоянный Напарник</span>
+        </div>
+        <div class="agent-file-tabs">
+          <button type="button" class="file-tab active" data-file="memory.md">memory.md</button>
+          <button type="button" class="file-tab" data-file="AGENTS.md">AGENTS.md</button>
+        </div>
+      </div>
+      <textarea class="log-viewer agent-editor" id="agentEditor"></textarea>
+      <div class="log-status hidden" id="agentStatus"></div>
+      <div class="modal-footer log-footer">
+        <button class="btn btn-secondary" id="btnConsolidateAgents">💤 Консолидировать память</button>
+        <button class="btn btn-primary" id="btnSaveAgentFile">💾 Сохранить файл</button>
       </div>
     </div>
   </div>

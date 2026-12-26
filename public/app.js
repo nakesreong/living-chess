@@ -22,9 +22,12 @@
     skinId: localStorage.getItem('living_chess_skin') || 'staunton_classic',
     rendererId: localStorage.getItem('living_chess_renderer') || 'dom-2d',
     activeRenderer: null,
-    replyTarget: null, // { id, sender, piece, square, color, text }
+    replyTarget: null, // { id, agentId, sender, piece, square, color, text }
     bannerPayload: null,
-    lastGameOverShown: null
+    lastGameOverShown: null,
+    agentsCache: [],
+    activeAgentId: 'king_e1',
+    activeAgentFile: 'memory.md'
   };
 
   const $ = (id) => document.getElementById(id);
@@ -253,6 +256,7 @@
       $('bannerText').textContent = veto.message;
       state.bannerPayload = {
         id: 'banner-veto',
+        agentId: veto.agentId || null,
         sender: veto.speakerLabel,
         piece: veto.speakerPiece,
         square: veto.speakerSquare,
@@ -278,6 +282,7 @@
       $('bannerText').textContent = latest.text;
       state.bannerPayload = {
         id: latest.id,
+        agentId: latest.agentId || null,
         sender: latest.sender,
         piece: latest.piece || null,
         square: latest.square || null,
@@ -354,6 +359,19 @@
         head.appendChild(tag);
       }
 
+      if (m.peekedOracle) {
+        const b = document.createElement('span');
+        b.className = 'msg-badge-oracle';
+        b.textContent = '🕶️ подсмотрел в движок';
+        head.appendChild(b);
+      }
+      if (m.brokeFrame) {
+        const b = document.createElement('span');
+        b.className = 'msg-badge-meta';
+        b.textContent = '🧠 вне роли';
+        head.appendChild(b);
+      }
+
       if (m.kind !== 'player' && m.kind !== 'system' && m.kind !== 'override') {
         const replyBtn = document.createElement('button');
         replyBtn.type = 'button';
@@ -365,6 +383,7 @@
           const quoteText = sel && m.text.includes(sel) ? sel : m.text;
           setReplyTarget({
             id: m.id,
+            agentId: m.agentId || null,
             sender: m.sender,
             piece: m.piece || null,
             square: m.square || null,
@@ -404,6 +423,12 @@
         l.textContent = `💡 ${m.lesson}`;
         div.appendChild(l);
       }
+      if (m.savedNote) {
+        const sn = document.createElement('div');
+        sn.className = 'msg-self-note';
+        sn.textContent = `📝 Записал в memory.md: ${m.savedNote}`;
+        div.appendChild(sn);
+      }
       chatFeed.appendChild(div);
     }
     chatFeed.scrollTop = chatFeed.scrollHeight;
@@ -438,8 +463,12 @@
     $('blackName').textContent = `Чёрные · ${botInfo?.name || g.botLevel}`;
 
     const modelInfo = state.meta?.models?.find((m) => m.id === g.model);
-    const shortModel = (modelInfo?.id || g.model).replace('gemini-', 'Gemini ');
-    $('modelBadge').textContent = `${shortModel} · ${g.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'}`;
+    const shortModel =
+      g.model === 'local'
+        ? `Local (${g.localModel || 'Ollama'})`
+        : (modelInfo?.id || g.model).replace('gemini-', 'Gemini ');
+    const archLabel = g.architecture === 'micro' ? `Микрохарнессы (до ${g.maxSpeakers || 4})` : 'Единый совет';
+    $('modelBadge').textContent = `${archLabel} · ${shortModel} · ${g.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'}`;
 
     const turnPill = $('turnPill');
     turnPill.classList.toggle('check', Boolean(g.status?.inCheck));
@@ -606,6 +635,62 @@
     el.classList.remove('hidden');
   }
 
+  function syncSettingsVisibility() {
+    const isMicro = $('selArchitecture').value === 'micro';
+    $('fieldMaxSpeakers').classList.toggle('hidden', !isMicro);
+    $('fieldCommentatorModel').classList.toggle('hidden', !isMicro);
+    const needsLocal =
+      $('selModel').value === 'local' ||
+      (isMicro && $('selCommentatorModel').value === 'local');
+    $('localLlmBox').classList.toggle('hidden', !needsLocal);
+  }
+
+  function renderAgentInspector() {
+    const tabsEl = $('agentTabs');
+    tabsEl.innerHTML = '';
+    for (const ag of state.agentsCache) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `agent-tab-btn${ag.id === state.activeAgentId ? ' active' : ''}`;
+      btn.innerHTML = `<span>${ag.emoji} ${ag.shortName}</span><span class="agent-mem-count">${ag.memoryCount}</span>`;
+      btn.addEventListener('click', () => {
+        state.activeAgentId = ag.id;
+        $('agentStatus').classList.add('hidden');
+        renderAgentInspector();
+      });
+      tabsEl.appendChild(btn);
+    }
+
+    const active = state.agentsCache.find((a) => a.id === state.activeAgentId) || state.agentsCache[0];
+    if (!active) return;
+    state.activeAgentId = active.id;
+    $('agentTitle').textContent = `${active.emoji} ${active.nameRu}`;
+    $('agentRoleBadge').textContent = active.roleBadge;
+    $('agentEditor').value = state.activeAgentFile === 'AGENTS.md' ? active.agentsMd : active.memoryMd;
+
+    document.querySelectorAll('.file-tab').forEach((tab) => {
+      tab.classList.toggle('active', tab.dataset.file === state.activeAgentFile);
+    });
+  }
+
+  async function openAgentsModal() {
+    $('agentStatus').classList.add('hidden');
+    $('agentsModal').classList.remove('hidden');
+    try {
+      const data = await api('/api/agents');
+      state.agentsCache = data.agents || [];
+      renderAgentInspector();
+    } catch (err) {
+      $('agentEditor').value = `Ошибка загрузки микрохарнессов: ${err.message}`;
+    }
+  }
+
+  function showAgentStatus(msg) {
+    const el = $('agentStatus');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
   // --- Wire Events ---
 
   document.querySelectorAll('.mode-pill').forEach((btn) => {
@@ -620,6 +705,7 @@
     if (veto) {
       setReplyTarget({
         id: 'veto-current',
+        agentId: veto.agentId || null,
         sender: veto.speakerLabel,
         piece: veto.speakerPiece,
         square: veto.speakerSquare,
@@ -656,6 +742,51 @@
     renderAll();
   });
   $('btnNewGame').addEventListener('click', startNewGame);
+  $('btnAgents').addEventListener('click', openAgentsModal);
+  $('btnCloseAgents').addEventListener('click', () => $('agentsModal').classList.add('hidden'));
+  document.querySelectorAll('.file-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      state.activeAgentFile = tab.dataset.file;
+      $('agentStatus').classList.add('hidden');
+      renderAgentInspector();
+    });
+  });
+  $('btnSaveAgentFile').addEventListener('click', async () => {
+    try {
+      const res = await api(`/api/agents/${encodeURIComponent(state.activeAgentId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ fileKind: state.activeAgentFile, content: $('agentEditor').value })
+      });
+      state.agentsCache = res.agents || state.agentsCache;
+      renderAgentInspector();
+      showAgentStatus(`✓ Сохранено: ${state.activeAgentId}/${state.activeAgentFile}`);
+    } catch (err) {
+      showAgentStatus(`Ошибка сохранения: ${err.message}`);
+    }
+  });
+  $('btnConsolidateAgents').addEventListener('click', async () => {
+    showAgentStatus('💤 Консолидируем свежие уроки партии в memory.md фигур…');
+    try {
+      const res = await api('/api/agents/consolidate', {
+        method: 'POST',
+        body: JSON.stringify({ apiKey: state.apiKey })
+      });
+      if (res.agents) state.agentsCache = res.agents;
+      if (res.state) {
+        state.game = res.state;
+        renderAll();
+      }
+      renderAgentInspector();
+      showAgentStatus(
+        res.consolidated > 0
+          ? `✓ Записано ${res.consolidated} свежих воспоминаний в memory.md!`
+          : res.note || 'Пока новых записей не добавлено.'
+      );
+    } catch (err) {
+      showAgentStatus(`Ошибка консолидации: ${err.message}`);
+    }
+  });
+
   $('btnExport').addEventListener('click', openLogModal);
   $('btnGameOverExport').addEventListener('click', openLogModal);
   $('btnCloseLog').addEventListener('click', () => $('logModal').classList.add('hidden'));
@@ -746,17 +877,27 @@
     renderBoard();
   });
 
+  $('selArchitecture').addEventListener('change', syncSettingsVisibility);
+  $('selModel').addEventListener('change', syncSettingsVisibility);
+  $('selCommentatorModel').addEventListener('change', syncSettingsVisibility);
+
   $('btnSettings').addEventListener('click', () => {
     $('selTheme').value = state.themeId;
     $('selSkin').value = state.skinId;
     $('selRenderer').value = state.rendererId;
     $('selBotLevel').value = state.game.botLevel;
+    $('selArchitecture').value = state.game.architecture || 'micro';
+    $('selMaxSpeakers').value = String(state.game.maxSpeakers || 4);
     $('selModel').value = state.game.model;
+    $('selCommentatorModel').value = state.game.commentatorModel || 'gemini-3.1-flash-lite';
+    $('inpLocalBaseUrl').value = state.game.localBaseUrl || state.meta?.defaultLocalBaseUrl || 'http://localhost:11434/v1';
+    $('inpLocalModel').value = state.game.localModel || state.meta?.defaultLocalModel || 'gemma3:4b';
     $('selPerception').value = state.game.perception;
     $('inpApiKey').value = state.apiKey;
     $('keyStatusHint').textContent = state.game.hasServerKey
       ? '✓ Бесплатный ключ сервера (gemini_key_free.txt) активен'
       : 'Ключ сервера не найден — вставь свой Gemini API Key';
+    syncSettingsVisibility();
     $('settingsModal').classList.remove('hidden');
   });
 
@@ -764,7 +905,12 @@
 
   $('btnSaveSettings').addEventListener('click', async () => {
     const botLevel = $('selBotLevel').value;
+    const architecture = $('selArchitecture').value;
+    const maxSpeakers = parseInt($('selMaxSpeakers').value, 10) || 4;
     const model = $('selModel').value;
+    const commentatorModel = $('selCommentatorModel').value;
+    const localBaseUrl = $('inpLocalBaseUrl').value.trim();
+    const localModel = $('inpLocalModel').value.trim();
     const perception = $('selPerception').value;
     const nextRenderer = $('selRenderer').value;
 
@@ -785,7 +931,16 @@
 
     state.game = await api('/api/settings', {
       method: 'POST',
-      body: JSON.stringify({ botLevel, model, perception })
+      body: JSON.stringify({
+        botLevel,
+        architecture,
+        maxSpeakers,
+        model,
+        commentatorModel,
+        localBaseUrl,
+        localModel,
+        perception
+      })
     });
     $('settingsModal').classList.add('hidden');
     renderAll();
@@ -808,7 +963,13 @@
 
     state.meta = await api('/api/meta');
     $('selBotLevel').innerHTML = state.meta.botLevels.map((b) => `<option value="${b.id}">${b.name}</option>`).join('');
+    $('selArchitecture').innerHTML = (state.meta.architectures || [])
+      .map((a) => `<option value="${a.id}">${a.label}</option>`)
+      .join('');
     $('selModel').innerHTML = state.meta.models.map((m) => `<option value="${m.id}">${m.label}</option>`).join('');
+    $('selCommentatorModel').innerHTML = (state.meta.commentatorModels || [])
+      .map((m) => `<option value="${m.id}">${m.label}</option>`)
+      .join('');
 
     state.game = await api('/api/state');
     renderAll();

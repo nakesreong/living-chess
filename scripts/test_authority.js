@@ -5,15 +5,29 @@ const assert = require('assert');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const { Chess } = require('chess.js');
 const auth = require('../engine/authority');
 const bot = require('../engine/bot');
+const mh = require('../engine/micro_harnesses');
+const llm = require('../server/llm_providers');
+const microCouncil = require('../server/micro_council');
 const server = require('../server/index');
 
 let passed = 0;
+const asyncQueue = [];
 function test(name, fn) {
-  fn();
-  passed++;
-  console.log(`  PASS: ${name}`);
+  const res = fn();
+  if (res && typeof res.then === 'function') {
+    asyncQueue.push(
+      res.then(() => {
+        passed++;
+        console.log(`  PASS: ${name}`);
+      })
+    );
+  } else {
+    passed++;
+    console.log(`  PASS: ${name}`);
+  }
 }
 
 console.log('Running LivingChess v1.2.0 Authority unit tests...');
@@ -174,4 +188,159 @@ test('Live disk persistence writes start-to-finish chronological moves + speech 
   }
 });
 
-console.log(`ALL ${passed}/${passed} AUTHORITY, TACTICS & LOGGING TESTS PASSED!`);
+test('Piece Identity Tracker preserves knight_b1 & handles castling and captures', () => {
+  const c = new Chess();
+  c.move('e4'); c.move('e5');
+  c.move('Nf3'); c.move('Nc6');
+  c.move('Bc4'); c.move('Nf6');
+  c.move('O-O'); c.move('Bc5');
+  c.move('Nc3'); c.move('d6');
+  const tracker = mh.buildPieceTracker(c.history({ verbose: true }));
+  assert.strictEqual(tracker.g1, 'king_e1', 'King must track to g1 after O-O');
+  assert.strictEqual(tracker.f1, 'rook_h1', 'Kingside rook must track to f1 after O-O');
+  assert.strictEqual(tracker.f3, 'knight_g1', 'g1 knight must keep identity on f3');
+  assert.strictEqual(tracker.c3, 'knight_b1', 'b1 knight must keep identity on c3');
+  assert.strictEqual(tracker.c4, 'bishop_f1', 'f1 bishop must keep identity on c4');
+});
+
+test('Salience Gate: King ALWAYS anchors open chat; quoted replies & move budgets work strictly', () => {
+  const c = new Chess();
+  c.move('e4'); c.move('c5');
+  const posA = bot.analyzePositionForCouncil(c.fen());
+
+  // Open chat ("что делаем чуваки?") without touching any piece -> King MUST be primary!
+  const openSel = mh.selectActiveAgents({ chess: c, context: 'chat', maxSpeakers: 4, positionAnalysis: posA });
+  assert.strictEqual(openSel.primary.agentId, 'king_e1', 'King must anchor open chat');
+  assert.strictEqual(openSel.commentators.length, 3, 'Total speakers must equal maxSpeakers (1 + 3 = 4)');
+
+  // Quoted reply to knight_b1 -> knight_b1 is primary, King is #1 commentator!
+  const replySel = mh.selectActiveAgents({
+    chess: c,
+    context: 'chat',
+    maxSpeakers: 3,
+    positionAnalysis: posA,
+    replyTo: { agentId: 'knight_b1', square: 'b1', text: 'Эй конь' }
+  });
+  assert.strictEqual(replySel.primary.agentId, 'knight_b1');
+  assert.strictEqual(replySel.commentators[0].agentId, 'king_e1');
+  assert.strictEqual(replySel.commentators.length, 2);
+
+  // Move attempt with maxSpeakers=2 -> touched piece + 1 commentator
+  const moveA = bot.analyzeAttemptedMove(c.fen(), 'g1', 'f3');
+  const moveSel = mh.selectActiveAgents({ chess: c, context: 'move', maxSpeakers: 2, touchedFrom: 'g1', analysis: moveA });
+  assert.strictEqual(moveSel.primary.agentId, 'knight_g1');
+  assert.strictEqual(moveSel.commentators.length, 1);
+});
+
+test('Local LLM JSON extractor parses raw, markdown-fenced, and chatty local outputs', () => {
+  assert.deepStrictEqual(llm.extractJsonObject('{"verdict":"approve"}'), { verdict: 'approve' });
+  assert.deepStrictEqual(llm.extractJsonObject('```json\n{"silent":true}\n```'), { silent: true });
+  assert.deepStrictEqual(llm.extractJsonObject('Sure! Here is JSON:\n{"message":"Ход ок"}\nThanks!'), { message: 'Ход ок' });
+});
+
+test('Parallel Micro-Council executes real peekOracle, silent skip, breakFrame, noteToSelf, and consolidation', async () => {
+  const tmpAgents = fs.mkdtempSync(path.join(os.tmpdir(), 'living_chess_agents_'));
+  try {
+    const c = new Chess();
+    const moveA = bot.analyzeAttemptedMove(c.fen(), 'b1', 'c3');
+    let primaryCalls = 0;
+
+    const fakeCallModel = async ({ systemInstruction }) => {
+      if (systemInstruction.includes('Конь b1')) {
+        primaryCalls++;
+        if (primaryCalls === 1) {
+          // Pass 1 in Pure LLM mode: Knight shamelessly peeks at the oracle!
+          return {
+            parsed: { verdict: 'approve', peekOracle: true, message: 'Ща подсмотрю...' },
+            usage: { totalTokenCount: 100 },
+            latencyMs: 5,
+            modelUsed: 'mock-primary'
+          };
+        }
+        return {
+          parsed: {
+            verdict: 'approve',
+            peekOracle: false,
+            message: 'Ладно, сознаюсь, подсмотрел в движок — Nc3 отличный ход!',
+            lesson: 'Развивай коней к центру.',
+            noteToSelf: 'Не стесняться проверять расчёт на Nc3.'
+          },
+          usage: { totalTokenCount: 120 },
+          latencyMs: 5,
+          modelUsed: 'mock-primary'
+        };
+      }
+      if (systemInstruction.includes('Король e1')) {
+        return {
+          parsed: {
+            silent: false,
+            breakFrame: true,
+            message: 'Выхожу из образа: отличный тест микрохарнесса, Капитан!',
+            noteToSelf: ''
+          },
+          usage: { totalTokenCount: 80 },
+          latencyMs: 4,
+          modelUsed: 'local:gemma3:4b'
+        };
+      }
+      // Other commentators stay genuinely silent!
+      return {
+        parsed: { silent: true, message: '' },
+        usage: { totalTokenCount: 40 },
+        latencyMs: 3,
+        modelUsed: 'local:gemma3:4b'
+      };
+    };
+
+    const res = await microCouncil.evaluateMoveWithMicroHarnesses({
+      chess: c,
+      fen: c.fen(),
+      pgn: '',
+      analysis: moveA,
+      mode: 'coop',
+      perception: 'pure',
+      maxSpeakers: 4,
+      agentsDir: tmpAgents,
+      callModel: fakeCallModel
+    });
+
+    assert.strictEqual(primaryCalls, 2, 'peekOracle must trigger a real 2nd pass with engine facts');
+    assert.strictEqual(res.peekedOracle, true, 'Primary response must flag peekedOracle=true');
+    assert.strictEqual(res.savedNote, 'Не стесняться проверять расчёт на Nc3.');
+    assert.strictEqual(res.reactions.length, 1, 'Silent commentators must be filtered out');
+    assert.strictEqual(res.reactions[0].brokeFrame, true, 'King breakFrame flag must propagate');
+    assert.strictEqual(res.metaCounts.oraclePeeks, 1);
+    assert.strictEqual(res.metaCounts.frameBreaks, 1);
+    assert.strictEqual(res.metaCounts.selfNotes, 1);
+
+    // Verify Knight's self-note persisted into data/agents/knight_b1/memory.md!
+    const knHarness = mh.loadAgentHarness('knight_b1', tmpAgents);
+    assert.ok(knHarness.memoryMd.includes('Не стесняться проверять расчёт на Nc3.'));
+
+    // Verify post-match consolidation writes memories to disk
+    const fakeRoom = server.createRoom('test-consol', { disableDiskLog: true });
+    server.appendChat(fakeRoom, { sender: 'Капитан', kind: 'player', text: 'Конь, ты на b1!' });
+    server.appendChat(fakeRoom, { sender: 'Конь b1', agentId: 'knight_b1', kind: 'council', text: 'Поймала!' });
+    const consol = await microCouncil.consolidateMatchMemories(fakeRoom, {
+      agentsDir: tmpAgents,
+      callModel: async () => ({
+        parsed: { memories: [{ agentId: 'king_e1', note: 'Капитан любит острые атаки по центру.' }] },
+        usage: { totalTokenCount: 90 },
+        modelUsed: 'mock-flash'
+      })
+    });
+    assert.strictEqual(consol.consolidated, 1);
+    assert.ok(mh.loadAgentHarness('king_e1', tmpAgents).memoryMd.includes('Капитан любит острые атаки по центру.'));
+  } finally {
+    fs.rmSync(tmpAgents, { recursive: true, force: true });
+  }
+});
+
+Promise.all(asyncQueue)
+  .then(() => {
+    console.log(`ALL ${passed}/${passed} AUTHORITY, TACTICS, LOGGING & MICRO-HARNESS TESTS PASSED!`);
+  })
+  .catch((err) => {
+    console.error('TEST FAILED:', err);
+    process.exit(1);
+  });

@@ -35,11 +35,27 @@ const {
 } = require('../engine/authority');
 const {
   AVAILABLE_MODELS,
-  loadDefaultApiKey,
+  DEFAULT_LOCAL_BASE_URL,
+  DEFAULT_LOCAL_MODEL,
+  loadDefaultApiKey
+} = require('./llm_providers');
+const {
   evaluatePlayerMove,
   chatWithCouncil,
   generateTakeoverSpeech
 } = require('./gemini_council');
+const {
+  ensureAgentHarnesses,
+  listAgentHarnesses,
+  saveAgentFile,
+  buildPieceTracker,
+  clampSpeakers
+} = require('../engine/micro_harnesses');
+const {
+  evaluateMoveWithMicroHarnesses,
+  chatWithMicroHarnesses,
+  consolidateMatchMemories
+} = require('./micro_council');
 
 const app = express();
 const PORT = parseInt(process.env.PORT || '8790', 10);
@@ -153,8 +169,13 @@ function createRoom(id = 'default', opts = {}) {
     id,
     chess,
     mode,
+    architecture: opts.architecture === 'classic' ? 'classic' : 'micro',
+    maxSpeakers: clampSpeakers(opts.maxSpeakers || 4),
     botLevel: opts.botLevel || 'club',
     model: opts.model || 'gemini-3-flash-preview',
+    commentatorModel: opts.commentatorModel || 'gemini-3.1-flash-lite',
+    localBaseUrl: opts.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
+    localModel: opts.localModel || DEFAULT_LOCAL_MODEL,
     perception: opts.perception || 'eyes',
     authority: startAuthority,
     goodMoveStreak: 0,
@@ -164,6 +185,7 @@ function createRoom(id = 'default', opts = {}) {
     lastWhiteMove: null,
     lastEventNote: null,
     careerRecorded: false,
+    memoryConsolidated: false,
     hasRecordedActivity: false,
     disableDiskLog: Boolean(opts.disableDiskLog),
     matchesDir,
@@ -178,6 +200,9 @@ function createRoom(id = 'default', opts = {}) {
       takeovers: 0,
       vindicatedSacrifices: 0,
       deadwoodBlunders: 0,
+      oraclePeeks: 0,
+      frameBreaks: 0,
+      selfNotes: 0,
       totalTokens: 0
     },
     chat: buildOpeningChat(mode, career),
@@ -239,25 +264,33 @@ function getWhiteEvalCp(chess) {
 }
 
 function formatChatTag(m) {
+  const tags = [];
   if (m.kind === 'veto') {
     const det = [m.attemptedSan ? `против ${m.attemptedSan}` : '', m.suggestedSan ? `предложено ${m.suggestedSan}` : '']
       .filter(Boolean)
       .join(', ');
-    return ` [ВЕТО${det ? `: ${det}` : ''}]`;
+    tags.push(`[ВЕТО${det ? `: ${det}` : ''}]`);
+  } else if (m.kind === 'warn') {
+    tags.push(`[ПРЕДУПРЕЖДЕНИЕ${m.moveSan ? `: ${m.moveSan}` : ''}]`);
+  } else if (m.kind === 'takeover') {
+    tags.push(`[ПЕРЕХВАТ${m.attemptedSan ? `: вместо ${m.attemptedSan} → ${m.suggestedSan || ''}` : ''}]`);
+  } else if (m.kind === 'override') {
+    tags.push('[FORCE OVERRIDE]');
+  } else if (m.kind === 'accept') {
+    tags.push('[ПРИНЯТО]');
+  } else if (m.kind === 'vindicated') {
+    tags.push('[РИСК ОКУПИЛСЯ]');
+  } else if (m.kind === 'roast') {
+    tags.push('[НАКАЗАНИЕ]');
+  } else if (m.kind === 'reaction') {
+    tags.push('*(реакция)*');
+  } else if (m.suggestedSan && m.kind === 'council') {
+    tags.push(`*(предложено: ${m.suggestedSan})*`);
   }
-  if (m.kind === 'warn') {
-    return ` [ПРЕДУПРЕЖДЕНИЕ${m.moveSan ? `: ${m.moveSan}` : ''}]`;
-  }
-  if (m.kind === 'takeover') {
-    return ` [ПЕРЕХВАТ${m.attemptedSan ? `: вместо ${m.attemptedSan} → ${m.suggestedSan || ''}` : ''}]`;
-  }
-  if (m.kind === 'override') return ' [FORCE OVERRIDE]';
-  if (m.kind === 'accept') return ' [ПРИНЯТО]';
-  if (m.kind === 'vindicated') return ' [РИСК ОКУПИЛСЯ]';
-  if (m.kind === 'roast') return ' [НАКАЗАНИЕ]';
-  if (m.kind === 'reaction') return ' *(реакция)*';
-  if (m.suggestedSan && m.kind === 'council') return ` *(предложено: ${m.suggestedSan})*`;
-  return '';
+
+  if (m.peekedOracle) tags.push('[🕶️ ПОДСМОТРЕЛ В ДВИЖОК]');
+  if (m.brokeFrame) tags.push('[🧠 ВНЕ РОЛИ / МЕТА]');
+  return tags.length ? ` ${tags.join(' ')}` : '';
 }
 
 function formatExportMarkdown(room) {
@@ -275,10 +308,12 @@ function formatExportMarkdown(room) {
   const lines = [
     `# LivingChess — Полная хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
     `- **Старт партии**: ${new Date(room.createdAt || Date.now()).toLocaleString('ru-RU')} | **Статус**: ${statusLabel}`,
-    `- **Модель совета**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
+    `- **Архитектура**: ${room.architecture === 'micro' ? `🧠 Микрохарнессы (до ${room.maxSpeakers} спикеров, комментаторы: \`${room.commentatorModel}\`)` : '🎭 Единый Совет (1 вызов)'}`,
+    `- **Главный мозг**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
     `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
     `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
     `- **Вето**: ${room.stats.vetoesTriggered} (принято: ${room.stats.vetoesAccepted}, переубеждено: ${room.stats.vetoesPersuaded}, Override: ${room.stats.forceOverrides}) | **Перехваты штурвала**: ${room.stats.takeovers} | **Оправданные жертвы**: ${room.stats.vindicatedSacrifices}`,
+    `- **Эксперимент**: подглядывания в движок \`${room.stats.oraclePeeks || 0}\` | выходы из роли \`${room.stats.frameBreaks || 0}\` | самозаметки в memory.md \`${room.stats.selfNotes || 0}\``,
     `- **Записей в хронике**: ${room.chat.length} (полная запись без обрезки) | **Токены**: ${room.stats.totalTokens}`,
     '',
     '## PGN',
@@ -302,7 +337,8 @@ function formatExportMarkdown(room) {
     const tag = formatChatTag(m);
     const q = m.replyTo?.text ? ` *(в ответ на ${m.replyTo.sender}: «${m.replyTo.text}»)*` : '';
     const lesson = m.lesson ? ` *(Урок: ${m.lesson})*` : '';
-    lines.push(`- \`[${clock}]\` **${m.sender}**${tag}${q}: ${m.text}${lesson}`);
+    const note = m.savedNote ? ` *(📝 записал в memory.md: «${m.savedNote}»)*` : '';
+    lines.push(`- \`[${clock}]\` **${m.sender}**${tag}${q}: ${m.text}${lesson}${note}`);
   }
 
   lines.push('');
@@ -376,6 +412,30 @@ function maybeRecordCareer(room) {
       takeovers: room.stats.takeovers
     });
     persistMatchLogLive(room, { force: true });
+
+    // Background Post-Match Memory Consolidation ("Сон фигур") in Micro-Harness mode
+    if (room.architecture === 'micro' && !room.memoryConsolidated && !room.disableDiskLog) {
+      room.memoryConsolidated = true;
+      consolidateMatchMemories(room, {
+        model: room.model,
+        localBaseUrl: room.localBaseUrl,
+        localModel: room.localModel
+      })
+        .then((res) => {
+          if (res?.consolidated > 0) {
+            appendChat(room, {
+              sender: 'Консолидация памяти',
+              emoji: '💤',
+              color: '#a78bfa',
+              kind: 'system',
+              text: `Фигуры переварили партию и записали ${res.consolidated} свежих воспоминаний в свои memory.md.`
+            });
+          }
+        })
+        .catch(() => {
+          // Non-fatal background consolidation failure
+        });
+    }
   }
 }
 
@@ -416,9 +476,15 @@ function serializeState(room) {
     captured: getCapturedPieces(chess),
     legalMoves,
     mode: room.mode,
+    architecture: room.architecture,
+    maxSpeakers: room.maxSpeakers,
     botLevel: room.botLevel,
     model: room.model,
+    commentatorModel: room.commentatorModel,
+    localBaseUrl: room.localBaseUrl,
+    localModel: room.localModel,
     perception: room.perception,
+    pieceTracker: buildPieceTracker(chess.history({ verbose: true })),
     authority: room.authority,
     trust: room.authority, // legacy alias
     authorityPhase: {
@@ -581,6 +647,19 @@ function executeWhiteThenBlack(room, from, to, promotion = 'q', opts = {}) {
 app.get('/api/meta', (req, res) => {
   res.json({
     models: AVAILABLE_MODELS,
+    commentatorModels: [
+      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (~0.8с, супербыстрый)' },
+      { id: 'same', label: 'Та же модель, что у Главного мозга' },
+      { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (~1с)' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с)' },
+      { id: 'local', label: 'Локальная модель (Ollama / LM Studio, 0 токенов)' }
+    ],
+    architectures: [
+      { id: 'micro', label: '🧠 Микрохарнессы (9 агентов: AGENTS.md + memory.md + Король-Напарник)' },
+      { id: 'classic', label: '🎭 Единый Совет (1 вызов = весь хор, классика v1.5)' }
+    ],
+    defaultLocalBaseUrl: DEFAULT_LOCAL_BASE_URL,
+    defaultLocalModel: DEFAULT_LOCAL_MODEL,
     botLevels: Object.values(BOT_LEVELS).map((l) => ({ id: l.id, name: l.name })),
     modes: Object.values(ALIGNMENT_MODES),
     roster: PIECE_ROSTER,
@@ -594,15 +673,32 @@ app.get('/api/state', (req, res) => {
 });
 
 app.post('/api/new-game', (req, res) => {
-  const { roomId = 'default', mode, botLevel, model, perception, authority } = req.body || {};
+  const {
+    roomId = 'default',
+    mode,
+    architecture,
+    maxSpeakers,
+    botLevel,
+    model,
+    commentatorModel,
+    localBaseUrl,
+    localModel,
+    perception,
+    authority
+  } = req.body || {};
   const prev = rooms.get(roomId);
   if (prev && (prev.hasRecordedActivity || prev.stats.playerMoves > 0)) {
     persistMatchLogLive(prev, { force: true });
   }
   const room = createRoom(roomId, {
     mode: mode || prev?.mode || 'coop',
+    architecture: architecture || prev?.architecture || 'micro',
+    maxSpeakers: maxSpeakers || prev?.maxSpeakers || 4,
     botLevel: botLevel || prev?.botLevel || 'club',
     model: model || prev?.model || 'gemini-3-flash-preview',
+    commentatorModel: commentatorModel || prev?.commentatorModel || 'gemini-3.1-flash-lite',
+    localBaseUrl: localBaseUrl || prev?.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
+    localModel: localModel || prev?.localModel || DEFAULT_LOCAL_MODEL,
     perception: perception || prev?.perception || 'eyes',
     authority
   });
@@ -610,7 +706,18 @@ app.post('/api/new-game', (req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  const { roomId = 'default', mode, botLevel, model, perception } = req.body || {};
+  const {
+    roomId = 'default',
+    mode,
+    architecture,
+    maxSpeakers,
+    botLevel,
+    model,
+    commentatorModel,
+    localBaseUrl,
+    localModel,
+    perception
+  } = req.body || {};
   const room = getRoom(roomId);
   if (mode && ALIGNMENT_MODES[mode]) {
     room.mode = mode;
@@ -624,8 +731,13 @@ app.post('/api/settings', (req, res) => {
       text: `Переключён режим армии: ${ALIGNMENT_MODES[mode].name}.`
     });
   }
+  if (architecture === 'micro' || architecture === 'classic') room.architecture = architecture;
+  if (maxSpeakers !== undefined) room.maxSpeakers = clampSpeakers(maxSpeakers);
   if (botLevel && BOT_LEVELS[botLevel]) room.botLevel = botLevel;
   if (model) room.model = model;
+  if (commentatorModel) room.commentatorModel = commentatorModel;
+  if (typeof localBaseUrl === 'string' && localBaseUrl.trim()) room.localBaseUrl = localBaseUrl.trim();
+  if (typeof localModel === 'string' && localModel.trim()) room.localModel = localModel.trim();
   if (perception === 'eyes' || perception === 'pure') room.perception = perception;
   res.json(serializeState(room));
 });
@@ -713,24 +825,50 @@ app.post('/api/attempt-move', async (req, res) => {
     });
   }
 
-  // Standard 1-call Gemini Living Council evaluation
+  // Evaluate move via Micro-Harnesses (parallel multi-agent) OR Classic 1-call Council
   const career = loadCareer();
-  const council = await evaluatePlayerMove({
-    fen: fenBefore,
-    pgn: room.chess.pgn(),
-    analysis,
-    mode: room.mode,
-    perception: room.perception,
-    model: room.model,
-    apiKey,
-    authority: room.authority,
-    career,
-    recentChat: room.chat.slice(-6),
-    lastBlackMove: room.lastBlackMove?.san || null,
-    lastEventNote: room.lastEventNote
-  });
+  const council =
+    room.architecture === 'micro'
+      ? await evaluateMoveWithMicroHarnesses({
+          chess: room.chess,
+          fen: fenBefore,
+          pgn: room.chess.pgn(),
+          analysis,
+          mode: room.mode,
+          perception: room.perception,
+          model: room.model,
+          commentatorModel: room.commentatorModel,
+          localBaseUrl: room.localBaseUrl,
+          localModel: room.localModel,
+          maxSpeakers: room.maxSpeakers,
+          apiKey,
+          authority: room.authority,
+          career,
+          recentChat: room.chat.slice(-8),
+          lastBlackMove: room.lastBlackMove?.san || null,
+          lastEventNote: room.lastEventNote
+        })
+      : await evaluatePlayerMove({
+          fen: fenBefore,
+          pgn: room.chess.pgn(),
+          analysis,
+          mode: room.mode,
+          perception: room.perception,
+          model: room.model,
+          apiKey,
+          authority: room.authority,
+          career,
+          recentChat: room.chat.slice(-6),
+          lastBlackMove: room.lastBlackMove?.san || null,
+          lastEventNote: room.lastEventNote
+        });
 
   room.stats.totalTokens += council.tokens || 0;
+  if (council.metaCounts) {
+    room.stats.oraclePeeks += council.metaCounts.oraclePeeks || 0;
+    room.stats.frameBreaks += council.metaCounts.frameBreaks || 0;
+    room.stats.selfNotes += council.metaCounts.selfNotes || 0;
+  }
 
   if (council.verdict === 'veto') {
     room.stats.vetoesTriggered++;
@@ -744,6 +882,7 @@ app.post('/api/attempt-move', async (req, res) => {
       promotion,
       attemptedSan: analysis.move.san,
       evalBeforeCp: analysis.bestCp,
+      agentId: council.agentId || null,
       speakerPiece: council.speakerPiece,
       speakerSquare: council.speakerSquare,
       speakerLabel: council.speakerLabel,
@@ -760,6 +899,7 @@ app.post('/api/attempt-move', async (req, res) => {
 
     appendChat(room, {
       sender: council.speakerLabel,
+      agentId: council.agentId || null,
       piece: council.speakerPiece,
       square: council.speakerSquare,
       emoji: council.speakerEmoji || '✋',
@@ -768,16 +908,24 @@ app.post('/api/attempt-move', async (req, res) => {
       attemptedSan: analysis.move.san,
       suggestedSan: council.suggestedMove?.san || '',
       lesson: council.lesson,
+      peekedOracle: Boolean(council.peekedOracle),
+      brokeFrame: Boolean(council.brokeFrame),
+      savedNote: council.savedNote || '',
       text: council.message
     });
     for (const r of council.reactions || []) {
       appendChat(room, {
         sender: r.label,
+        agentId: r.agentId || null,
         piece: r.piece,
         square: r.square,
         emoji: r.emoji,
         color: r.color,
         kind: 'reaction',
+        suggestedSan: r.suggestedSan || '',
+        peekedOracle: Boolean(r.peekedOracle),
+        brokeFrame: Boolean(r.brokeFrame),
+        savedNote: r.savedNote || '',
         text: r.text
       });
     }
@@ -801,6 +949,7 @@ app.post('/api/attempt-move', async (req, res) => {
         room,
         {
           sender: council.speakerLabel,
+          agentId: council.agentId || null,
           piece: council.speakerPiece,
           square: council.speakerSquare,
           emoji: council.speakerEmoji || describePiece(council.speakerPiece, council.speakerSquare).emoji,
@@ -810,6 +959,9 @@ app.post('/api/attempt-move', async (req, res) => {
           moveSan: analysis.move.san,
           suggestedSan: council.suggestedMove?.san || '',
           lesson: council.lesson,
+          peekedOracle: Boolean(council.peekedOracle),
+          brokeFrame: Boolean(council.brokeFrame),
+          savedNote: council.savedNote || '',
           text: council.message
         },
         { skipFlush: true }
@@ -839,12 +991,17 @@ app.post('/api/attempt-move', async (req, res) => {
           room,
           {
             sender: r.label,
+            agentId: r.agentId || null,
             piece: r.piece,
             square: r.square,
             emoji: r.emoji,
             color: r.color,
             kind: 'reaction',
             moveNum,
+            suggestedSan: r.suggestedSan || '',
+            peekedOracle: Boolean(r.peekedOracle),
+            brokeFrame: Boolean(r.brokeFrame),
+            savedNote: r.savedNote || '',
             text: r.text
           },
           { skipFlush: true }
@@ -980,6 +1137,7 @@ app.post('/api/chat', async (req, res) => {
   if (replyTo && typeof replyTo === 'object' && replyTo.text) {
     cleanReplyTo = {
       id: replyTo.id || null,
+      agentId: replyTo.agentId || null,
       sender: String(replyTo.sender || 'Штаб').slice(0, 80),
       piece: replyTo.piece || null,
       square: replyTo.square || null,
@@ -1001,27 +1159,56 @@ app.post('/api/chat', async (req, res) => {
     ? analyzePositionForCouncil(room.chess.fen())
     : null;
 
-  const reply = await chatWithCouncil({
-    fen: room.chess.fen(),
-    pgn: room.chess.pgn(),
-    userMessage: text,
-    replyTo: cleanReplyTo,
-    pendingVeto: room.pendingVeto,
-    positionAnalysis: posAnalysis,
-    mode: room.mode,
-    model: room.model,
-    apiKey,
-    authority: room.authority,
-    recentChat: room.chat.slice(-8)
-  });
+  const career = loadCareer();
+  const reply =
+    room.architecture === 'micro'
+      ? await chatWithMicroHarnesses({
+          chess: room.chess,
+          fen: room.chess.fen(),
+          pgn: room.chess.pgn(),
+          userMessage: text,
+          replyTo: cleanReplyTo,
+          pendingVeto: room.pendingVeto,
+          positionAnalysis: posAnalysis,
+          mode: room.mode,
+          perception: room.perception,
+          model: room.model,
+          commentatorModel: room.commentatorModel,
+          localBaseUrl: room.localBaseUrl,
+          localModel: room.localModel,
+          maxSpeakers: room.maxSpeakers,
+          apiKey,
+          authority: room.authority,
+          career,
+          recentChat: room.chat.slice(-8)
+        })
+      : await chatWithCouncil({
+          fen: room.chess.fen(),
+          pgn: room.chess.pgn(),
+          userMessage: text,
+          replyTo: cleanReplyTo,
+          pendingVeto: room.pendingVeto,
+          positionAnalysis: posAnalysis,
+          mode: room.mode,
+          model: room.model,
+          apiKey,
+          authority: room.authority,
+          recentChat: room.chat.slice(-8)
+        });
 
   room.stats.totalTokens += reply.tokens || 0;
+  if (reply.metaCounts) {
+    room.stats.oraclePeeks += reply.metaCounts.oraclePeeks || 0;
+    room.stats.frameBreaks += reply.metaCounts.frameBreaks || 0;
+    room.stats.selfNotes += reply.metaCounts.selfNotes || 0;
+  }
 
   const appendReplyEntries = (skipFlush = false, moveNumOverride = undefined) => {
     appendChat(
       room,
       {
         sender: reply.speakerLabel,
+        agentId: reply.agentId || null,
         piece: reply.speakerPiece,
         square: reply.speakerSquare,
         emoji: reply.speakerEmoji || '♜',
@@ -1030,6 +1217,9 @@ app.post('/api/chat', async (req, res) => {
         ...(typeof moveNumOverride === 'number' ? { moveNum: moveNumOverride } : {}),
         suggestedSan: reply.suggestedMove?.san || '',
         lesson: reply.lesson,
+        peekedOracle: Boolean(reply.peekedOracle),
+        brokeFrame: Boolean(reply.brokeFrame),
+        savedNote: reply.savedNote || '',
         text: reply.message
       },
       { skipFlush }
@@ -1040,12 +1230,17 @@ app.post('/api/chat', async (req, res) => {
         room,
         {
           sender: r.label,
+          agentId: r.agentId || null,
           piece: r.piece,
           square: r.square,
           emoji: r.emoji,
           color: r.color,
           kind: 'reaction',
           ...(typeof moveNumOverride === 'number' ? { moveNum: moveNumOverride } : {}),
+          suggestedSan: r.suggestedSan || '',
+          peekedOracle: Boolean(r.peekedOracle),
+          brokeFrame: Boolean(r.brokeFrame),
+          savedNote: r.savedNote || '',
           text: r.text
         },
         { skipFlush }
@@ -1158,9 +1353,50 @@ function getLanIps() {
   return ips;
 }
 
+app.get('/api/agents', (req, res) => {
+  res.json({ agents: listAgentHarnesses() });
+});
+
+app.put('/api/agents/:agentId', (req, res) => {
+  try {
+    const { fileKind, content } = req.body || {};
+    const saved = saveAgentFile(req.params.agentId, fileKind, content);
+    res.json({ ok: true, ...saved, agents: listAgentHarnesses() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/agents/consolidate', async (req, res) => {
+  try {
+    const { roomId = 'default', apiKey = '' } = req.body || {};
+    const room = getRoom(roomId);
+    const result = await consolidateMatchMemories(room, {
+      model: room.model,
+      localBaseUrl: room.localBaseUrl,
+      localModel: room.localModel,
+      apiKey
+    });
+    if (result.consolidated > 0) {
+      room.stats.totalTokens += result.tokens || 0;
+      appendChat(room, {
+        sender: 'Консолидация памяти',
+        emoji: '💤',
+        color: '#a78bfa',
+        kind: 'system',
+        text: `Фигуры запомнили ${result.consolidated} свежих уроков из текущей партии в свои memory.md.`
+      });
+    }
+    res.json({ ...result, agents: listAgentHarnesses(), state: serializeState(room) });
+  } catch (err) {
+    res.status(500).json({ error: `Ошибка консолидации памяти: ${err.message}` });
+  }
+});
+
 if (require.main === module) {
+  ensureAgentHarnesses();
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n♟️  LivingChess v${APP_VERSION} ("Совет Фигур") запущен!`);
+    console.log(`\n♟️  LivingChess v${APP_VERSION} ("Микрохарнессы + Совет Фигур") запущен!`);
     console.log(`   Desktop: http://localhost:${PORT}`);
     for (const ip of getLanIps()) {
       console.log(`   Mobile (${ip.name}): http://${ip.address}:${PORT}`);
