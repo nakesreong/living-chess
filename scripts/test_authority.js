@@ -336,6 +336,19 @@ test('Parallel Micro-Council executes real peekOracle, silent skip, breakFrame, 
   }
 });
 
+test('Crushing endgame (+20 pawns) does NOT throw absurd vetoes on minor eval drift', () => {
+  const res = auth.classifyByAuthority(
+    { whiteMatesNow: false, blackCheckmateIn1: false, attemptCp: 2000, cpLoss: 380 },
+    100
+  );
+  assert.strictEqual(res.band, 'good', 'Winning by +20 pawns should not trigger a veto for 3.8p drift');
+  const mateDrop = auth.classifyByAuthority(
+    { whiteMatesNow: false, blackCheckmateIn1: true, attemptCp: -99999, cpLoss: 99999 },
+    100
+  );
+  assert.strictEqual(mateDrop.band, 'blunder_mate', 'Mate-in-1 blunder must STILL trigger blunder_mate');
+});
+
 Promise.all(asyncQueue)
   .then(() => {
     console.log(`ALL ${passed}/${passed} AUTHORITY, TACTICS, LOGGING & MICRO-HARNESS TESTS PASSED!`);

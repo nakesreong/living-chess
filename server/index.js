@@ -173,7 +173,7 @@ function createRoom(id = 'default', opts = {}) {
     maxSpeakers: clampSpeakers(opts.maxSpeakers || 4),
     botLevel: opts.botLevel || 'club',
     model: opts.model || 'gemini-3-flash-preview',
-    commentatorModel: opts.commentatorModel || 'gemini-3.1-flash-lite',
+    commentatorModel: opts.commentatorModel || 'same',
     localBaseUrl: opts.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
     localModel: opts.localModel || DEFAULT_LOCAL_MODEL,
     perception: opts.perception || 'eyes',
@@ -648,10 +648,11 @@ app.get('/api/meta', (req, res) => {
   res.json({
     models: AVAILABLE_MODELS,
     commentatorModels: [
-      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (~0.8с, супербыстрый)' },
-      { id: 'same', label: 'Та же модель, что у Главного мозга' },
-      { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (~1с)' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с)' },
+      { id: 'same', label: 'Та же модель, что у Главного мозга (рекомендую)' },
+      { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (~1с, умный и спокойный)' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (весёлый и быстрый · платный ключ)' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с, стабильный)' },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (~0.5с, новый 3.5)' },
       { id: 'local', label: 'Локальная модель (Ollama / LM Studio, 0 токенов)' }
     ],
     architectures: [
@@ -696,7 +697,7 @@ app.post('/api/new-game', (req, res) => {
     maxSpeakers: maxSpeakers || prev?.maxSpeakers || 4,
     botLevel: botLevel || prev?.botLevel || 'club',
     model: model || prev?.model || 'gemini-3-flash-preview',
-    commentatorModel: commentatorModel || prev?.commentatorModel || 'gemini-3.1-flash-lite',
+    commentatorModel: commentatorModel || prev?.commentatorModel || 'same',
     localBaseUrl: localBaseUrl || prev?.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
     localModel: localModel || prev?.localModel || DEFAULT_LOCAL_MODEL,
     perception: perception || prev?.perception || 'eyes',

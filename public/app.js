@@ -889,7 +889,7 @@
     $('selArchitecture').value = state.game.architecture || 'micro';
     $('selMaxSpeakers').value = String(state.game.maxSpeakers || 4);
     $('selModel').value = state.game.model;
-    $('selCommentatorModel').value = state.game.commentatorModel || 'gemini-3.1-flash-lite';
+    $('selCommentatorModel').value = state.game.commentatorModel || 'same';
     $('inpLocalBaseUrl').value = state.game.localBaseUrl || state.meta?.defaultLocalBaseUrl || 'http://localhost:11434/v1';
     $('inpLocalModel').value = state.game.localModel || state.meta?.defaultLocalModel || 'gemma3:4b';
     $('selPerception').value = state.game.perception;

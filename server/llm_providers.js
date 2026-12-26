@@ -20,9 +20,10 @@ const DEFAULT_LOCAL_MODEL = process.env.LOCAL_LLM_MODEL || 'gemma3:4b';
 
 const AVAILABLE_MODELS = [
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash (~1с, умный дефолт)', thinkingMode: 'level_minimal', provider: 'gemini' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с, стабильный)', thinkingMode: 'budget_off', provider: 'gemini' },
-  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (~0.8с, супербыстрый)', thinkingMode: 'none', provider: 'gemini' },
-  { id: 'gemini-4-helium', label: 'Gemini 4 Helium (#1 Chess Elo ~1862, думает долго)', thinkingMode: 'level_low', provider: 'gemini' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (весёлый и быстрый · платный ключ)', thinkingMode: 'level_minimal', provider: 'gemini' },
+  { id: 'gemini-4-helium', label: 'Gemini 4 Helium (#1 Chess Elo ~1862 · работает на бесплатном)', thinkingMode: 'level_low', provider: 'gemini' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (~0.5с, новый 3.5)', thinkingMode: 'none', provider: 'gemini' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (~0.9с, стабильный резерв)', thinkingMode: 'budget_off', provider: 'gemini' },
   { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', thinkingMode: 'none', provider: 'gemini' },
   { id: 'local', label: 'Локальная модель (Ollama / LM Studio, 0 токенов)', thinkingMode: 'none', provider: 'local' }
 ];
@@ -205,7 +206,7 @@ async function callModelJson({
   const chain = [chosen];
   if (chosen !== 'gemini-3-flash-preview') chain.push('gemini-3-flash-preview');
   if (chosen !== 'gemini-2.5-flash') chain.push('gemini-2.5-flash');
-  if (chosen !== 'gemini-3.1-flash-lite') chain.push('gemini-3.1-flash-lite');
+  if (chosen !== 'gemini-3.5-flash-lite') chain.push('gemini-3.5-flash-lite');
 
   let lastErr = null;
   for (const m of chain) {

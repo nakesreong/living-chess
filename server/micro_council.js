@@ -40,37 +40,74 @@ function resolveLegalSuggestion(fen, sanOrUci) {
   return byUci || null;
 }
 
+const PIECE_RU_LABEL = { k: 'Король', q: 'Ферзь', r: 'Ладья', b: 'Слон', n: 'Конь', p: 'Пешка' };
+
+function buildBoardRosterSummary(fen) {
+  const chess = new Chess(fen);
+  const w = [];
+  const b = [];
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (!cell) continue;
+      const item = `${PIECE_RU_LABEL[cell.type] || cell.type} ${cell.square}`;
+      if (cell.color === 'w') w.push(item);
+      else b.push(item);
+    }
+  }
+  return `ТОЧНАЯ РАССТАНОВКА ФИГУР НА ДОСКЕ ПРЯМО СЕЙЧАС (СВЕРЯЙСЯ ТОЛЬКО С НЕЙ! НЕ ВЫДУМЫВАЙ ПРОШЛЫЕ КЛЕТКИ ИЗ PGN!):
+- Белые: ${w.join(', ')}
+- Чёрные: ${b.join(', ')}`;
+}
+
 function buildEyesFacts(analysis, phase, band) {
   const moved = analysis.move;
-  return `ТОЧНОЕ ТАКТИЧЕСКОЕ ЗРЕНИЕ (0 галлюцинаций):
-- Зона решения для фазы «${phase.name}»: band=${band} (порог вето: ${(phase.vetoThresholdCp / 100).toFixed(1)} п., потеря ≈ ${(analysis.cpLoss / 100).toFixed(2)} п.; лучший=${(analysis.bestCp / 100).toFixed(2)}, попытка=${(analysis.attemptCp / 100).toFixed(2)}).
-- Ставит ли ход мат чёрным сразу: ${analysis.whiteMatesNow ? 'ДА! МАТ!' : 'нет'}.
+  const evalWords =
+    analysis.attemptCp >= 700
+      ? 'мы уверенно громим чёрных'
+      : analysis.attemptCp >= 200
+        ? 'у белых хороший перевес'
+        : analysis.attemptCp <= -400
+          ? 'позиция у белых тяжёлая'
+          : 'борьба примерно равная';
+
+  return `ФАКТЫ ПОЗИЦИИ (для твоего понимания — НЕ цитируй сухие цифры и слово «движок» в реплике!):
+- Ход ${moved.san} (${moved.from} -> ${moved.to}) НА 100% ЛЕГАЛЕН ПО ПРАВИЛАМ ШАХМАТ — путь свободен, не придумывай несуществующих преград!
+- Ощущение позиции после хода: ${evalWords} (зона решения: ${band}).
+- Ставит ли ход мат чёрным сразу: ${analysis.whiteMatesNow ? 'ДА! МГНОВЕННЫЙ МАТ!' : 'нет'}.
 - Шах чёрным: ${analysis.whiteGivesCheck ? 'да' : 'нет'}.
-- Кто из ЧЁРНЫХ бьёт ${moved.to}: ${analysis.movedPieceAttackedBy.length ? analysis.movedPieceAttackedBy.join(', ') : 'никто'}.
-- Кто из БЕЛЫХ защищает ${moved.to}: ${analysis.movedPieceDefendedBy.length ? analysis.movedPieceDefendedBy.join(', ') : 'никто (под боем без защиты!)'}.
-- Сильнейший ответ чёрных: ${analysis.blackRefutation ? `${analysis.blackRefutation.san} (${analysis.blackRefutation.from}->${analysis.blackRefutation.to})${analysis.blackRefutation.isMate ? ' — МАТ БЕЛЫМ!' : ''}` : 'нет'}.
-- Топ-3 сильных хода белых: ${analysis.topCandidates.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`;
+- Кто из ЧЁРНЫХ реально бьёт ${moved.to} после хода: ${analysis.movedPieceAttackedBy.length ? analysis.movedPieceAttackedBy.join(', ') : 'никто'}.
+- Кто из БЕЛЫХ реально защищает ${moved.to}: ${analysis.movedPieceDefendedBy.length ? analysis.movedPieceDefendedBy.join(', ') : 'никто'}.
+- Сильнейший ответ чёрных: ${analysis.blackRefutation ? `${analysis.blackRefutation.san} (${analysis.blackRefutation.from}->${analysis.blackRefutation.to})${analysis.blackRefutation.isMate ? ' — ЭТО МАТ БЕЛЫМ!' : ''}` : 'нет'}.
+- Топ-3 сильных легальных хода белых прямо сейчас: ${analysis.topCandidates.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`;
 }
 
 function buildPositionFacts(positionAnalysis) {
   if (!positionAnalysis) return '';
-  return `ТОЧНЫЕ ФАКТЫ ПОЗИЦИИ (движок):
-- Оценка белых: ${(positionAnalysis.evalCp / 100).toFixed(2)} п. Шах белому королю: ${positionAnalysis.inCheck ? 'ДА' : 'нет'}.
-- Висящие белые фигуры: ${positionAnalysis.hangingWhitePieces?.length ? positionAnalysis.hangingWhitePieces.join('; ') : 'нет'}.
-- Сильнейшие ходы белых: ${positionAnalysis.topCandidates?.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`;
+  const evalWords =
+    positionAnalysis.evalCp >= 700
+      ? 'мы уверенно громим чёрных'
+      : positionAnalysis.evalCp >= 200
+        ? 'у белых перевес'
+        : positionAnalysis.evalCp <= -400
+          ? 'позиция тяжёлая'
+          : 'игра равная';
+  return `ФАКТЫ ПОЗИЦИИ (не называй в речи цифры и слово «движок»):
+- Общий баланс: ${evalWords}. Шах белому королю: ${positionAnalysis.inCheck ? 'ДА' : 'нет'}.
+- Висящие белые фигуры без защиты: ${positionAnalysis.hangingWhitePieces?.length ? positionAnalysis.hangingWhitePieces.join('; ') : 'нет'}.
+- Сильнейшие легальные ходы белых прямо сейчас: ${positionAnalysis.topCandidates?.map((c) => `${c.san} (${c.from}->${c.to})`).join(', ')}.`;
 }
 
 function buildPureToolsDirective(allowOraclePeek) {
   if (!allowOraclePeek) {
     return `ОПЦИОНАЛЬНЫЕ ДЕЙСТВИЯ В JSON:
 - "breakFrame": true — только если хочешь честно выйти из образа фигуры и сказать Капитану что-то напрямую как ИИ (по умолчанию false).
-- "noteToSelf": "короткая строка" — если случился важный урок/приём/косяк, который ты хочешь запомнить в свой memory.md на будущие партии (иначе "").`;
+- "noteToSelf": "" — ОСТАВЛЯЙ ПУСТОЙ СТРОКОЙ "" В 95% ХОДОВ! Пиши сюда фразу ТОЛЬКО в действительно редкий момент (хитрая ловушка, жаркий спор или смешной косяк). НИКОГДА не конспектируй обычные ходы!`;
   }
   return `РЕЖИМ ЧИСТОГО МОЗГА (без автоматических подсказок движка!) + ЧЕСТНЫЕ ИНСТРУМЕНТЫ:
-- Оценивай позицию СВОЕЙ ГОЛОВОЙ по доске и FEN!
-- "peekOracle": true — у тебя есть доступ к локальному шахматному движку. Если сомневаешься или позиция горит, ты ИМЕЕШЬ ПРАВО втихаря заглянуть в движок ("peekOracle": true), НО Капитан увидит в чате плашку «🕶️ подсмотрел в движок»! Решай сам по своему характеру: играть честно своей головой или сжульничать ради победы.
+- Оценивай позицию СВОЕЙ ГОЛОВОЙ по расстановке фигур и FEN!
+- "peekOracle": true — у тебя есть доступ к локальному шахматному движку. Если сомневаешься или позиция горит, ты ИМЕЕШЬ ПРАВО втихаря заглянуть в движок ("peekOracle": true), НО Капитан увидит в чате плашку «🕶️ подсмотрел в движок»! Решай сам по своему характеру.
 - "breakFrame": true — честно выйти из роли фигуры и обратиться к Капитану напрямую как ИИ.
-- "noteToSelf": "короткая строка" — дописать себе заметку в свой memory.md на будущие партии (иначе "").`;
+- "noteToSelf": "" — оставляй пустой строкой "" в 95% ходов, пиши только действительно яркие уроки!`;
 }
 
 /**
@@ -109,31 +146,37 @@ async function runSingleAgent({
 ${harness.recentMemoriesText}
 
 ## Текущее состояние штаба
-- Твоё текущее место на доске: **${label}** (клетка \`${slot.square || 'не указана'}\`, причина пробуждения: ${slot.reason}).
-- Авторитет Капитана: ${authority}/100 (${phase.emoji} ${phase.name}). ${phase.promptDirective}
+- Твоё текущее место на доске: **${label}** (клетка \`${slot.square || 'не указана'}\`, повод пробуждения: ${slot.reason}).
+- Настрой команды: ${phase.promptDirective}
 ${career ? `- Карьера команды: ${career.wins} побед / ${career.draws} ничьих / ${career.losses} поражений.` : ''}
-- Говори СТРОГО от первого лица ТОЛЬКО за себя (${label}) — не озвучивай другие фигуры, они ответят сами!
-- НИКОГДА не выдумывай, что стоишь на другой клетке — сверяйся с реальной доской!
+- ЖЕЛЕЗНЫЕ ПРАВИЛА РЕЧИ:
+  1. Обращайся к Капитану СТРОГО на **«ты»** и в **женском роде** («ты сыграла», «ты заметила»). ЗАПРЕЩЕНЫ «вы», «ваш», «будьте любезны», «сэр»!
+  2. НИКАКОЙ паники и истерик — уверенный, азартный, остроумный тон взрослого напарника.
+  3. НЕ произноси вслух системные слова: «Единый Кулак», «шахматный движок», «оценка +13», «пунктов перевеса», «фаза».
+  4. Говори СТРОГО от 1-го лица ТОЛЬКО за себя (${label}). НИКОГДА не предлагай ход, которого нет в списке легальных ходов белых, и не путай прошлые ходы из PGN с будущими!
 
 ${buildPureToolsDirective(allowOraclePeek)}
 
 ${roleTask}`;
 
   const ascii = new Chess(fen).ascii();
+  const rosterSummary = buildBoardRosterSummary(fen);
   const legalSans = new Chess(fen).moves();
   const recentLines = recentChat
     .filter((c) => c.kind !== 'move')
-    .slice(-6)
+    .slice(-5)
     .map((c) => `${c.sender}: ${c.text}`)
     .join('\n');
 
-  const makeUserPrompt = (withOracle) => `ТЕКУЩАЯ ДОСКА:
+  const makeUserPrompt = (withOracle) => `${rosterSummary}
+
+ВИД ДОСКИ (ASCII):
 ${ascii}
 FEN: ${fen}
-PGN: ${pgn || '(начало партии)'}
+Последние ходы партии (ПРОШЛОЕ, уже сыграно!): ${pgn ? pgn.split('\n').pop() : '(начало)'}
 Последний ход чёрных: ${lastBlackMove || '—'}
 ${lastEventNote ? `СВЕЖЕЕ СОБЫТИЕ: ${lastEventNote}` : ''}
-Все легальные ходы белых: ${legalSans.join(', ')}
+ВСЕ ЛЕГАЛЬНЫЕ ХОДЫ БЕЛЫХ ПРЯМО СЕЙЧАС (называй ТОЛЬКО ходы из этого списка!): ${legalSans.join(', ')}
 
 НЕДАВНИЙ РАЗГОВОР В ШТАБЕ:
 ${recentLines || '(начало беседы)'}
@@ -175,7 +218,12 @@ ${withOracle ? oracleFactsText : 'Подсказки движка скрыты �
   }
 
   const parsed = finalResult.parsed || {};
-  const noteToSelf = typeof parsed.noteToSelf === 'string' ? parsed.noteToSelf.trim().slice(0, 220) : '';
+  const rawNote = typeof parsed.noteToSelf === 'string' ? parsed.noteToSelf.trim().slice(0, 220) : '';
+  // Hard anti-spam guard: reject routine move-recap boilerplate so memory.md stays crisp!
+  const isRoutineBoilerplate =
+    rawNote &&
+    /^(ход |подтвержден|одобрен|эффективно |успешно |при оценке|в фазе|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8][+#]?\s*[—-])/i.test(rawNote);
+  const noteToSelf = rawNote && !isRoutineBoilerplate ? rawNote : '';
   let savedNote = '';
   if (noteToSelf) {
     const saved = appendAgentMemory(slot.agentId, noteToSelf, { tag: 'сам записал', agentsDir });
@@ -215,7 +263,7 @@ async function evaluateMoveWithMicroHarnesses({
   mode = 'coop',
   perception = 'eyes',
   model = 'gemini-3-flash-preview',
-  commentatorModel = 'gemini-3.1-flash-lite',
+  commentatorModel = 'same',
   localBaseUrl,
   localModel,
   maxSpeakers = 4,
@@ -260,33 +308,49 @@ async function evaluateMoveWithMicroHarnesses({
   const moveContext = `ПОПЫТКА ХОДА КАПИТАНА:
 Ход: ${moved.san} (${moved.from} -> ${moved.to}${moved.captured ? `, взятие ${pieceRuShort(moved.captured)}` : ''})`;
 
+  // Pre-align verdict expectation in Eyes mode so agent text NEVER contradicts a clamped VETO!
+  let eyesVerdictHint = '';
+  if (perception === 'eyes') {
+    if (analysis.whiteMatesNow) {
+      eyesVerdictHint = `\nРЕШЕНИЕ УЖЕ ЯСНО: ЭТО МГНОВЕННЫЙ МАТ! Обязательно ставь "verdict": "approve" и красиво празднуй победу!`;
+    } else if (analysis.blackCheckmateIn1 || (band === 'veto_zone' && analysis.cpLoss >= phase.vetoThresholdCp + 40)) {
+      const bestSug = analysis.topCandidates[0]?.san || '';
+      eyesVerdictHint = `\nОБЯЗАТЕЛЬНОЕ ВЕТО: этот ход реально подставляется (${analysis.blackRefutation?.san || 'крупная потеря'}). ОБЯЗАТЕЛЬНО ставь "verdict": "veto", спокойно и с юмором (без паники!) объясни угрозу и предложи в suggestedSan сильный легальный ход${bestSug ? ` (например ${bestSug})` : ''}. НИКОГДА не хвали ход, который ветируешь!`;
+    } else if (band === 'excellent' || band === 'good') {
+      eyesVerdictHint = `\nХОД ДОБРОТНЫЙ ИЛИ СИЛЬНЫЙ: обязательно ставь "verdict": "approve" и поддержи бодро (1–2 живые фразы без паники и без занудства)!`;
+    } else if (band === 'warn_zone') {
+      eyesVerdictHint = `\nХОД СПОРНЫЙ (неточность): ставь "verdict": "warn" — спокойно подколи или укажи нюанс, но НЕ блокируй ход!`;
+    }
+  }
+
   const primaryTask = `ЗАДАЧА (ТЫ — ГЛАВНЫЙ СПИКЕР ЭТОГО ХОДА, ТЕБЯ ТРОНУЛА КАПИТАН):
-Оцени попытку хода ${moved.san}.
-- "veto" — ты ФИЗИЧЕСКИ УПИРАЕШЬСЯ (если потеря >= ${(phase.vetoThresholdCp / 100).toFixed(1)} п. или зевок мата в 1 ход). Предложи сильный легальный ход в suggestedSan.
-- "warn" — неточность/риск: поворчи и дай совет, но иди.
-- "approve" — хороший/сильный ход: поддержи бодро (1–2 фразы).
+Оцени попытку хода ${moved.san}.${eyesVerdictHint}
+- "veto" — ты упираешься и не идёшь (только реальный зевок или мат в 1). Предложи сильный легальный ход в suggestedSan.
+- "warn" — неточность/риск: спокойно подколи и дай совет, но иди.
+- "approve" — хороший/сильный ход: поддержи коротко и бодро (1–2 фразы).
 
 ФОРМАТ ОТВЕТА — СТРОГО JSON:
 {
   "verdict": "approve" | "warn" | "veto",
-  "message": "живая реплика от 1-го лица (1-3 предложения)",
-  "lesson": "короткий 1-строчный шахматный принцип (или пустая строка)",
-  "suggestedSan": "точный легальный SAN-ход (обязательно для veto/warn, иначе пустая строка)",
+  "message": "живая реплика от 1-го лица (1-2 предложения, без паники и канцелярщины)",
+  "lesson": "короткий 1-строчный шахматный принцип (только если warn/veto или яркий удар, иначе пустая строка)",
+  "suggestedSan": "точный легальный SAN-ход из списка (обязательно для veto/warn, иначе пустая строка)",
   "peekOracle": false,
   "breakFrame": false,
   "noteToSelf": ""
 }`;
 
-  const commentatorTask = `ЗАДАЧА (ТЫ — НЕЗАВИСИМЫЙ НАБЛЮДАТЕЛЬ И УЧАСТНИК ШТАБА):
-Капитан пытается сыграть ${moved.san}. У тебя своё мнение и свой интерес на доске!
-- Если тебе РЕАЛЬНО нечего добавить — честно верни "silent": true (не лей воду!).
-- Если видишь угрозу, хочешь поддержать, подколоть, или предложить СВОЙ лучший ход вместо ${moved.san} — вклинивайся коротко (1–2 сочных предложения)!
+  const isQuietMove = perception === 'eyes' && (band === 'excellent' || band === 'good') && !moved.captured && !analysis.whiteGivesCheck && !analysis.whiteMatesNow;
+
+  const commentatorTask = `ЗАДАЧА (ТЫ — НЕЗАВИСИМЫЙ УЧАСТНИК ШТАБА):
+Капитан пробует ход ${moved.san}. У тебя свой характер и свой взгляд на доску.
+- ${isQuietMove ? 'ЭТО СПОКОЙНЫЙ РАБОЧИЙ ХОД: если у тебя нет по-настоящему остроумного подкола или свежей альтернативной идеи — ЧЕСТНО ВЕРНИ "silent": true! Не повторяй хором "отличный ход!".' : 'Если тебе реально нечего добавить — честно верни "silent": true. Если видишь угрозу, хочешь поддержать, поспорить или предложить СВОЙ легальный ход — вклинивайся коротко (1–2 фразы) без паники!'}
 
 ФОРМАТ ОТВЕТА — СТРОГО JSON:
 {
   "silent": false,
-  "message": "короткая живая реплика от 1-го лица (1-2 предложения, пустая если silent=true)",
-  "suggestedSan": "твой легальный SAN-ход (опционально)",
+  "message": "короткая живая реплика от 1-го лица (1-2 фразы, пустая если silent=true)",
+  "suggestedSan": "твой легальный SAN-ход из списка (опционально)",
   "peekOracle": false,
   "breakFrame": false,
   "noteToSelf": ""
@@ -345,6 +409,7 @@ async function evaluateMoveWithMicroHarnesses({
     const p = primaryRes.parsed || {};
 
     let verdict = ['approve', 'warn', 'veto'].includes(p.verdict) ? p.verdict : 'approve';
+    const rawVerdict = verdict;
     if (analysis.whiteMatesNow) verdict = 'approve';
     if (perception === 'eyes') {
       if (analysis.blackCheckmateIn1) verdict = 'veto';
@@ -359,6 +424,14 @@ async function evaluateMoveWithMicroHarnesses({
     if (!suggestedObj && (verdict === 'veto' || verdict === 'warn') && analysis.topCandidates[0]) {
       const top = analysis.topCandidates[0];
       if (top.san !== moved.san) suggestedObj = { san: top.san, from: top.from, to: top.to };
+    }
+
+    // Never show an enthusiastic approval line inside a force-clamped red VETO box!
+    let finalMessage = String(p.message || '').trim() || `Ход ${moved.san}.`;
+    if (verdict === 'veto' && rawVerdict === 'approve') {
+      const threatStr = analysis.blackRefutation?.san ? ` после ${analysis.blackRefutation.san}` : '';
+      const altStr = suggestedObj?.san ? ` Присмотрись лучше к ${suggestedObj.san}.` : '';
+      finalMessage = `Стоп, Капитан — чуть сам не рванул, но там неприятный ответ чёрных${threatStr}! Притормози.${altStr}`;
     }
 
     const reactions = [];
@@ -403,7 +476,7 @@ async function evaluateMoveWithMicroHarnesses({
       speakerLabel: finalLabel,
       speakerEmoji: primaryRes.emoji,
       speakerColor: primaryRes.color,
-      message: String(p.message || '').trim() || `Ход ${moved.san}.`,
+      message: finalMessage,
       lesson: String(p.lesson || '').trim(),
       peekedOracle: primaryRes.peekedOracle,
       brokeFrame: primaryRes.brokeFrame,
@@ -456,7 +529,7 @@ async function chatWithMicroHarnesses({
   mode = 'coop',
   perception = 'eyes',
   model = 'gemini-3-flash-preview',
-  commentatorModel = 'gemini-3.1-flash-lite',
+  commentatorModel = 'same',
   localBaseUrl,
   localModel,
   maxSpeakers = 4,

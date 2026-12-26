@@ -146,12 +146,21 @@ function shouldTriggerTakeover({ authority, analysis, mode }) {
 }
 
 /**
- * Compute dynamic severity using current Authority phase thresholds
+ * Compute dynamic severity using current Authority phase thresholds.
+ * In completely crushing positions (attemptCp >= +7.5 pawns after the move, no mate-in-1 blunder),
+ * never throw annoying vetoes for minor eval drifts (e.g. +24 -> +20) unless throwing away a full Rook/Queen!
  */
 function classifyByAuthority(analysis, authority) {
   const phase = getPhase(authority);
   if (analysis.whiteMatesNow) return { band: 'mate_win', phase };
   if (analysis.blackCheckmateIn1) return { band: 'blunder_mate', phase };
+
+  if (typeof analysis.attemptCp === 'number' && analysis.attemptCp >= 750) {
+    if (analysis.cpLoss >= 600) return { band: 'warn_zone', phase };
+    if (analysis.cpLoss <= 25) return { band: 'excellent', phase };
+    return { band: 'good', phase };
+  }
+
   if (analysis.cpLoss >= phase.vetoThresholdCp) return { band: 'veto_zone', phase };
   if (analysis.cpLoss >= phase.warnThresholdCp) return { band: 'warn_zone', phase };
   if (analysis.cpLoss <= 25) return { band: 'excellent', phase };
