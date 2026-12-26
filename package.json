@@ -1,6 +1,6 @@
 {
   "name": "living-chess",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Co-op Chess where all 16 White pieces are alive and powered by Gemini (with a zero-token calibrated local opponent)",
   "main": "server/index.js",
   "scripts": {
