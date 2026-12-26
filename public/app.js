@@ -78,6 +78,7 @@
     state.busy = on;
     thinkingText.textContent = text;
     thinkingOverlay.classList.toggle('hidden', !on);
+    $('btnCancelBridge').classList.toggle('hidden', !(on && state.game?.architecture === 'bridge'));
   }
 
   // --- Pluggable Renderer Lifecycle ---
@@ -467,8 +468,16 @@
       g.model === 'local'
         ? `Local (${g.localModel || 'Ollama'})`
         : (modelInfo?.id || g.model).replace('gemini-', 'Gemini ');
-    const archLabel = g.architecture === 'micro' ? `Микрохарнессы (до ${g.maxSpeakers || 4})` : 'Единый совет';
-    $('modelBadge').textContent = `${archLabel} · ${shortModel} · ${g.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'}`;
+    const profTag = g.profile && g.profile !== 'default' ? ` · 🔒 ${g.profile}` : '';
+    if (g.architecture === 'bridge') {
+      const agName = g.bridge?.agentName || 'Antigravity / Claude';
+      $('modelBadge').textContent = `🤖 Bridge (${agName})${profTag} · ${g.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'}`;
+    } else {
+      const archLabel = g.architecture === 'micro' ? `Микрохарнессы (до ${g.maxSpeakers || 4})` : 'Единый совет';
+      $('modelBadge').textContent = `${archLabel}${profTag} · ${shortModel} · ${g.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'}`;
+    }
+
+    renderBridgeBar();
 
     const turnPill = $('turnPill');
     turnPill.classList.toggle('check', Boolean(g.status?.inCheck));
@@ -635,13 +644,43 @@
     el.classList.remove('hidden');
   }
 
+  function renderBridgeBar() {
+    const bar = $('bridgeBar');
+    if (!state.game || state.game.architecture !== 'bridge') {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    const b = state.game.bridge || {};
+    bar.classList.toggle('connected', Boolean(b.connected));
+    const prof = state.game.profile && state.game.profile !== 'default' ? ` [профиль: ${state.game.profile}]` : '';
+    $('bridgeText').textContent = b.connected
+      ? `Живой агент на линии: ${b.agentName || 'Live Agent'}${prof}`
+      : `Агент не подключён${prof} — позови субагента или скопируй промпт для Claude`;
+  }
+
+  function buildIsolatedClaudePrompt() {
+    return [
+      '[ISOLATED] [CLAUDE] [NO_BLEED]',
+      'Сыграй со мной в живые кооп-шахматы в папке LivingChess (прочитай ТОЛЬКО LivingChess/.agents/AGENTS.md, не трогай никакие личные файлы вне LivingChess!).',
+      '1) Переключи доску в изолированный профиль Claude: node scripts/chess_cli.mjs mode bridge --profile claude',
+      '2) Запусти цикл ожидания ходов: node scripts/chess_cli.mjs poll --name "Claude"',
+      '3) На каждый ход или сообщение отвечай живыми фигурами на русском (на «ты» в женском роде к Капитану, остроумно, без паники и канцелярщины) через node scripts/chess_cli.mjs reply --id <requestId> --name "Claude" --file <json>, затем сразу возвращайся к poll!'
+    ].join('\n');
+  }
+
   function syncSettingsVisibility() {
-    const isMicro = $('selArchitecture').value === 'micro';
-    $('fieldMaxSpeakers').classList.toggle('hidden', !isMicro);
+    const arch = $('selArchitecture').value;
+    const isMicro = arch === 'micro';
+    const isBridge = arch === 'bridge';
+    $('fieldMaxSpeakers').classList.toggle('hidden', arch === 'classic');
+    $('bridgeInfoBox').classList.toggle('hidden', !isBridge);
+    $('apiModelsRow').classList.toggle('hidden', isBridge);
     $('fieldCommentatorModel').classList.toggle('hidden', !isMicro);
     const needsLocal =
-      $('selModel').value === 'local' ||
-      (isMicro && $('selCommentatorModel').value === 'local');
+      !isBridge &&
+      ($('selModel').value === 'local' ||
+        (isMicro && $('selCommentatorModel').value === 'local'));
     $('localLlmBox').classList.toggle('hidden', !needsLocal);
   }
 
@@ -881,11 +920,38 @@
   $('selModel').addEventListener('change', syncSettingsVisibility);
   $('selCommentatorModel').addEventListener('change', syncSettingsVisibility);
 
+  $('btnCancelBridge').addEventListener('click', async () => {
+    try {
+      await api('/api/bridge/cancel', { method: 'POST', body: JSON.stringify({}) });
+    } catch {
+      // Ignore cancel error
+    }
+  });
+
+  $('btnCopyClaudePrompt').addEventListener('click', async () => {
+    const prompt = buildIsolatedClaudePrompt();
+    const btn = $('btnCopyClaudePrompt');
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = prompt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    const old = btn.textContent;
+    btn.textContent = '✓ Скопировано!';
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  });
+
   $('btnSettings').addEventListener('click', () => {
     $('selTheme').value = state.themeId;
     $('selSkin').value = state.skinId;
     $('selRenderer').value = state.rendererId;
     $('selBotLevel').value = state.game.botLevel;
+    $('selProfile').value = state.game.profile || 'default';
     $('selArchitecture').value = state.game.architecture || 'micro';
     $('selMaxSpeakers').value = String(state.game.maxSpeakers || 4);
     $('selModel').value = state.game.model;
@@ -905,6 +971,7 @@
 
   $('btnSaveSettings').addEventListener('click', async () => {
     const botLevel = $('selBotLevel').value;
+    const profile = $('selProfile').value;
     const architecture = $('selArchitecture').value;
     const maxSpeakers = parseInt($('selMaxSpeakers').value, 10) || 4;
     const model = $('selModel').value;
@@ -933,6 +1000,7 @@
       method: 'POST',
       body: JSON.stringify({
         botLevel,
+        profile,
         architecture,
         maxSpeakers,
         model,
@@ -945,6 +1013,19 @@
     $('settingsModal').classList.add('hidden');
     renderAll();
   });
+
+  // Gentle 4s heartbeat for Live Bridge online dot ONLY while in bridge mode
+  setInterval(async () => {
+    if (!state.game || state.game.architecture !== 'bridge') return;
+    try {
+      const st = await api('/api/bridge/status');
+      state.game.bridge = st.bridge;
+      state.game.profile = st.profile;
+      renderBridgeBar();
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, 4000);
 
   // Bootstrap
   async function init() {
@@ -963,6 +1044,9 @@
 
     state.meta = await api('/api/meta');
     $('selBotLevel').innerHTML = state.meta.botLevels.map((b) => `<option value="${b.id}">${b.name}</option>`).join('');
+    $('selProfile').innerHTML = (state.meta.profiles || [])
+      .map((p) => `<option value="${p.id}">${p.label}</option>`)
+      .join('');
     $('selArchitecture').innerHTML = (state.meta.architectures || [])
       .map((a) => `<option value="${a.id}">${a.label}</option>`)
       .join('');

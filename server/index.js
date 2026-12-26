@@ -56,6 +56,31 @@ const {
   chatWithMicroHarnesses,
   consolidateMatchMemories
 } = require('./micro_council');
+const {
+  sanitizeProfileName,
+  resolveProfilePaths,
+  createBridgeChannel,
+  getBridgeStatus,
+  waitForPending,
+  requestFromAgent,
+  peekPendingOracle,
+  submitAgentReply,
+  cancelPending,
+  buildMoveBridgeBrief,
+  buildChatBridgeBrief,
+  normalizeBridgeMoveReply,
+  normalizeBridgeChatReply
+} = require('./agent_bridge');
+
+function parseCliProfile() {
+  const idx = process.argv.indexOf('--profile');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    return sanitizeProfileName(process.argv[idx + 1]);
+  }
+  return sanitizeProfileName(process.env.LIVING_CHESS_PROFILE || 'default');
+}
+
+const DEFAULT_PROFILE = parseCliProfile();
 
 const app = express();
 const PORT = parseInt(process.env.PORT || '8790', 10);
@@ -160,16 +185,29 @@ function makeUniqueMatchFilename(matchesDir = MATCHES_DIR) {
 
 function createRoom(id = 'default', opts = {}) {
   const chess = new Chess();
-  const career = loadCareer();
+  const profile = sanitizeProfileName(opts.profile || DEFAULT_PROFILE);
+  const paths = resolveProfilePaths(profile);
+  const careerFile = opts.careerFile || paths.careerFile;
+  const matchesDir = opts.matchesDir || paths.matchesDir;
+  const agentsDir = opts.agentsDir || paths.agentsDir;
+  const career = loadCareer(careerFile);
   const mode = opts.mode || 'coop';
   const startAuthority = typeof opts.authority === 'number' ? clamp(opts.authority) : career.baselineAuthority;
-  const matchesDir = opts.matchesDir || MATCHES_DIR;
+  const arch = ['micro', 'classic', 'bridge'].includes(opts.architecture) ? opts.architecture : 'micro';
+
+  if (!opts.disableDiskLog) {
+    ensureAgentHarnesses(agentsDir);
+  }
 
   const room = {
     id,
     chess,
+    profile,
+    careerFile,
+    matchesDir,
+    agentsDir,
     mode,
-    architecture: opts.architecture === 'classic' ? 'classic' : 'micro',
+    architecture: arch,
     maxSpeakers: clampSpeakers(opts.maxSpeakers || 4),
     botLevel: opts.botLevel || 'club',
     model: opts.model || 'gemini-3-flash-preview',
@@ -188,9 +226,9 @@ function createRoom(id = 'default', opts = {}) {
     memoryConsolidated: false,
     hasRecordedActivity: false,
     disableDiskLog: Boolean(opts.disableDiskLog),
-    matchesDir,
     logFilename: makeUniqueMatchFilename(matchesDir),
     lastSavedLogPath: null,
+    bridge: opts.bridge || createBridgeChannel(),
     stats: {
       playerMoves: 0,
       vetoesTriggered: 0,
@@ -295,7 +333,7 @@ function formatChatTag(m) {
 
 function formatExportMarkdown(room) {
   const phase = getPhase(room.authority);
-  const career = loadCareer();
+  const career = loadCareer(room.careerFile);
   const status = getGameStatus(room.chess);
   const statusLabel = status.over
     ? status.winner === 'white'
@@ -305,10 +343,17 @@ function formatExportMarkdown(room) {
         : `🤝 Ничья (${status.reason})`
     : `⚔️ В процессе (ход ${Math.floor(room.chess.history().length / 2) + 1})`;
 
+  const archText =
+    room.architecture === 'bridge'
+      ? `🤖 Живой Агент / Bridge (${room.bridge?.lastAgentName || 'Antigravity / Claude'}) · профиль \`${room.profile}\``
+      : room.architecture === 'micro'
+        ? `🧠 Микрохарнессы (до ${room.maxSpeakers} спикеров, комментаторы: \`${room.commentatorModel}\`) · профиль \`${room.profile}\``
+        : `🎭 Единый Совет (1 вызов) · профиль \`${room.profile}\``;
+
   const lines = [
     `# LivingChess — Полная хроника партии (${ALIGNMENT_MODES[room.mode]?.name || room.mode})`,
     `- **Старт партии**: ${new Date(room.createdAt || Date.now()).toLocaleString('ru-RU')} | **Статус**: ${statusLabel}`,
-    `- **Архитектура**: ${room.architecture === 'micro' ? `🧠 Микрохарнессы (до ${room.maxSpeakers} спикеров, комментаторы: \`${room.commentatorModel}\`)` : '🎭 Единый Совет (1 вызов)'}`,
+    `- **Архитектура**: ${archText}`,
     `- **Главный мозг**: \`${room.model}\` (${room.perception === 'eyes' ? 'Зрячий мозг' : 'Чистый LLM'})`,
     `- **Противник (0 токенов)**: ${BOT_LEVELS[room.botLevel]?.name || room.botLevel}`,
     `- **Авторитет Капитана**: ${room.authority}/100 (${phase.emoji} ${phase.name}) | **Карьера (W–D–L)**: ${career.wins}–${career.draws}–${career.losses}`,
@@ -407,10 +452,14 @@ function maybeRecordCareer(room) {
   const status = getGameStatus(room.chess);
   if (status.over && !room.careerRecorded && room.id === 'default') {
     room.careerRecorded = true;
-    recordMatchOutcome(status.winner, {
-      vindicated: room.stats.vindicatedSacrifices,
-      takeovers: room.stats.takeovers
-    });
+    recordMatchOutcome(
+      status.winner,
+      {
+        vindicated: room.stats.vindicatedSacrifices,
+        takeovers: room.stats.takeovers
+      },
+      room.careerFile
+    );
     persistMatchLogLive(room, { force: true });
 
     // Background Post-Match Memory Consolidation ("Сон фигур") in Micro-Harness mode
@@ -419,7 +468,8 @@ function maybeRecordCareer(room) {
       consolidateMatchMemories(room, {
         model: room.model,
         localBaseUrl: room.localBaseUrl,
-        localModel: room.localModel
+        localModel: room.localModel,
+        agentsDir: room.agentsDir
       })
         .then((res) => {
           if (res?.consolidated > 0) {
@@ -459,7 +509,7 @@ function getCapturedPieces(chess) {
 function serializeState(room) {
   const chess = room.chess;
   const phase = getPhase(room.authority);
-  const career = loadCareer();
+  const career = loadCareer(room.careerFile);
   const legalMoves = {};
   if (!chess.isGameOver() && chess.turn() === 'w') {
     for (const m of chess.moves({ verbose: true })) {
@@ -469,6 +519,7 @@ function serializeState(room) {
   }
   return {
     roomId: room.id,
+    profile: room.profile,
     fen: chess.fen(),
     pgn: chess.pgn(),
     history: chess.history({ verbose: true }).map((m) => ({ san: m.san, from: m.from, to: m.to, color: m.color })),
@@ -485,6 +536,7 @@ function serializeState(room) {
     localModel: room.localModel,
     perception: room.perception,
     pieceTracker: buildPieceTracker(chess.history({ verbose: true })),
+    bridge: getBridgeStatus(room.bridge),
     authority: room.authority,
     trust: room.authority, // legacy alias
     authorityPhase: {
@@ -656,9 +708,15 @@ app.get('/api/meta', (req, res) => {
       { id: 'local', label: 'Локальная модель (Ollama / LM Studio, 0 токенов)' }
     ],
     architectures: [
-      { id: 'micro', label: '🧠 Микрохарнессы (9 агентов: AGENTS.md + memory.md + Король-Напарник)' },
-      { id: 'classic', label: '🎭 Единый Совет (1 вызов = весь хор, классика v1.5)' }
+      { id: 'bridge', label: '🤖 Живой Субагент / Claude (Antigravity Bridge · 0 API)' },
+      { id: 'micro', label: '🧠 Микрохарнессы (9 агентов: AGENTS.md + memory.md · API/Local)' },
+      { id: 'classic', label: '🎭 Единый Совет (1 вызов = весь хор · API)' }
     ],
+    profiles: [
+      { id: 'default', label: 'Джемини (основной профиль · data/)' },
+      { id: 'claude', label: 'Claude (изолированная память · data/profiles/claude/)' }
+    ],
+    defaultProfile: DEFAULT_PROFILE,
     defaultLocalBaseUrl: DEFAULT_LOCAL_BASE_URL,
     defaultLocalModel: DEFAULT_LOCAL_MODEL,
     botLevels: Object.values(BOT_LEVELS).map((l) => ({ id: l.id, name: l.name })),
@@ -676,6 +734,7 @@ app.get('/api/state', (req, res) => {
 app.post('/api/new-game', (req, res) => {
   const {
     roomId = 'default',
+    profile,
     mode,
     architecture,
     maxSpeakers,
@@ -692,6 +751,7 @@ app.post('/api/new-game', (req, res) => {
     persistMatchLogLive(prev, { force: true });
   }
   const room = createRoom(roomId, {
+    profile: profile || prev?.profile || DEFAULT_PROFILE,
     mode: mode || prev?.mode || 'coop',
     architecture: architecture || prev?.architecture || 'micro',
     maxSpeakers: maxSpeakers || prev?.maxSpeakers || 4,
@@ -701,7 +761,8 @@ app.post('/api/new-game', (req, res) => {
     localBaseUrl: localBaseUrl || prev?.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
     localModel: localModel || prev?.localModel || DEFAULT_LOCAL_MODEL,
     perception: perception || prev?.perception || 'eyes',
-    authority
+    authority,
+    bridge: prev?.bridge
   });
   res.json(serializeState(room));
 });
@@ -709,6 +770,7 @@ app.post('/api/new-game', (req, res) => {
 app.post('/api/settings', (req, res) => {
   const {
     roomId = 'default',
+    profile,
     mode,
     architecture,
     maxSpeakers,
@@ -720,6 +782,29 @@ app.post('/api/settings', (req, res) => {
     perception
   } = req.body || {};
   const room = getRoom(roomId);
+  if (profile) {
+    const nextProf = sanitizeProfileName(profile);
+    if (nextProf !== room.profile) {
+      if (room.hasRecordedActivity || room.stats.playerMoves > 0) {
+        persistMatchLogLive(room, { force: true });
+      }
+      const paths = resolveProfilePaths(nextProf);
+      room.profile = nextProf;
+      room.careerFile = paths.careerFile;
+      room.matchesDir = paths.matchesDir;
+      room.agentsDir = paths.agentsDir;
+      room.logFilename = makeUniqueMatchFilename(paths.matchesDir);
+      room.lastSavedLogPath = null;
+      ensureAgentHarnesses(paths.agentsDir);
+      appendChat(room, {
+        sender: 'Система',
+        emoji: '🔒',
+        color: '#a78bfa',
+        kind: 'system',
+        text: `Профиль памяти переключён на «${nextProf}» (полная изоляция карьеры, логов и memory.md).`
+      });
+    }
+  }
   if (mode && ALIGNMENT_MODES[mode]) {
     room.mode = mode;
     room.pendingVeto = null;
@@ -732,7 +817,9 @@ app.post('/api/settings', (req, res) => {
       text: `Переключён режим армии: ${ALIGNMENT_MODES[mode].name}.`
     });
   }
-  if (architecture === 'micro' || architecture === 'classic') room.architecture = architecture;
+  if (architecture === 'micro' || architecture === 'classic' || architecture === 'bridge') {
+    room.architecture = architecture;
+  }
   if (maxSpeakers !== undefined) room.maxSpeakers = clampSpeakers(maxSpeakers);
   if (botLevel && BOT_LEVELS[botLevel]) room.botLevel = botLevel;
   if (model) room.model = model;
@@ -826,43 +913,76 @@ app.post('/api/attempt-move', async (req, res) => {
     });
   }
 
-  // Evaluate move via Micro-Harnesses (parallel multi-agent) OR Classic 1-call Council
-  const career = loadCareer();
-  const council =
-    room.architecture === 'micro'
-      ? await evaluateMoveWithMicroHarnesses({
-          chess: room.chess,
-          fen: fenBefore,
-          pgn: room.chess.pgn(),
-          analysis,
-          mode: room.mode,
-          perception: room.perception,
-          model: room.model,
-          commentatorModel: room.commentatorModel,
-          localBaseUrl: room.localBaseUrl,
-          localModel: room.localModel,
-          maxSpeakers: room.maxSpeakers,
-          apiKey,
-          authority: room.authority,
-          career,
-          recentChat: room.chat.slice(-8),
-          lastBlackMove: room.lastBlackMove?.san || null,
-          lastEventNote: room.lastEventNote
-        })
-      : await evaluatePlayerMove({
-          fen: fenBefore,
-          pgn: room.chess.pgn(),
-          analysis,
-          mode: room.mode,
-          perception: room.perception,
-          model: room.model,
-          apiKey,
-          authority: room.authority,
-          career,
-          recentChat: room.chat.slice(-6),
-          lastBlackMove: room.lastBlackMove?.san || null,
-          lastEventNote: room.lastEventNote
-        });
+  // Evaluate move via Live Agent Bridge, Micro-Harnesses (parallel multi-agent), OR Classic 1-call Council
+  const career = loadCareer(room.careerFile);
+  let council;
+  if (room.architecture === 'bridge') {
+    res.setTimeout(135000);
+    const { selection, oracle, brief } = buildMoveBridgeBrief({
+      room,
+      fen: fenBefore,
+      analysis,
+      agentsDir: room.agentsDir
+    });
+    try {
+      const rawReply = await requestFromAgent(room.bridge, {
+        kind: 'move',
+        brief,
+        oracleHidden: oracle,
+        timeoutMs: 120000
+      });
+      council = normalizeBridgeMoveReply({
+        rawReply,
+        fen: fenBefore,
+        analysis,
+        selection,
+        room,
+        agentsDir: room.agentsDir
+      });
+    } catch (err) {
+      return res.status(408).json({
+        error: err.message,
+        bridgeWaiting: true,
+        state: serializeState(room)
+      });
+    }
+  } else if (room.architecture === 'micro') {
+    council = await evaluateMoveWithMicroHarnesses({
+      chess: room.chess,
+      fen: fenBefore,
+      pgn: room.chess.pgn(),
+      analysis,
+      mode: room.mode,
+      perception: room.perception,
+      model: room.model,
+      commentatorModel: room.commentatorModel,
+      localBaseUrl: room.localBaseUrl,
+      localModel: room.localModel,
+      maxSpeakers: room.maxSpeakers,
+      apiKey,
+      authority: room.authority,
+      career,
+      recentChat: room.chat.slice(-8),
+      lastBlackMove: room.lastBlackMove?.san || null,
+      lastEventNote: room.lastEventNote,
+      agentsDir: room.agentsDir
+    });
+  } else {
+    council = await evaluatePlayerMove({
+      fen: fenBefore,
+      pgn: room.chess.pgn(),
+      analysis,
+      mode: room.mode,
+      perception: room.perception,
+      model: room.model,
+      apiKey,
+      authority: room.authority,
+      career,
+      recentChat: room.chat.slice(-6),
+      lastBlackMove: room.lastBlackMove?.san || null,
+      lastEventNote: room.lastEventNote
+    });
+  }
 
   room.stats.totalTokens += council.tokens || 0;
   if (council.metaCounts) {
@@ -1160,42 +1280,77 @@ app.post('/api/chat', async (req, res) => {
     ? analyzePositionForCouncil(room.chess.fen())
     : null;
 
-  const career = loadCareer();
-  const reply =
-    room.architecture === 'micro'
-      ? await chatWithMicroHarnesses({
-          chess: room.chess,
-          fen: room.chess.fen(),
-          pgn: room.chess.pgn(),
-          userMessage: text,
-          replyTo: cleanReplyTo,
-          pendingVeto: room.pendingVeto,
-          positionAnalysis: posAnalysis,
-          mode: room.mode,
-          perception: room.perception,
-          model: room.model,
-          commentatorModel: room.commentatorModel,
-          localBaseUrl: room.localBaseUrl,
-          localModel: room.localModel,
-          maxSpeakers: room.maxSpeakers,
-          apiKey,
-          authority: room.authority,
-          career,
-          recentChat: room.chat.slice(-8)
-        })
-      : await chatWithCouncil({
-          fen: room.chess.fen(),
-          pgn: room.chess.pgn(),
-          userMessage: text,
-          replyTo: cleanReplyTo,
-          pendingVeto: room.pendingVeto,
-          positionAnalysis: posAnalysis,
-          mode: room.mode,
-          model: room.model,
-          apiKey,
-          authority: room.authority,
-          recentChat: room.chat.slice(-8)
-        });
+  const career = loadCareer(room.careerFile);
+  let reply;
+  if (room.architecture === 'bridge') {
+    res.setTimeout(135000);
+    const { selection, oracle, brief } = buildChatBridgeBrief({
+      room,
+      fen: room.chess.fen(),
+      userMessage: text,
+      replyTo: cleanReplyTo,
+      positionAnalysis: posAnalysis,
+      agentsDir: room.agentsDir
+    });
+    try {
+      const rawReply = await requestFromAgent(room.bridge, {
+        kind: 'chat',
+        brief,
+        oracleHidden: oracle,
+        timeoutMs: 120000
+      });
+      reply = normalizeBridgeChatReply({
+        rawReply,
+        fen: room.chess.fen(),
+        positionAnalysis: posAnalysis,
+        selection,
+        room,
+        agentsDir: room.agentsDir
+      });
+    } catch (err) {
+      return res.status(408).json({
+        error: err.message,
+        bridgeWaiting: true,
+        state: serializeState(room)
+      });
+    }
+  } else if (room.architecture === 'micro') {
+    reply = await chatWithMicroHarnesses({
+      chess: room.chess,
+      fen: room.chess.fen(),
+      pgn: room.chess.pgn(),
+      userMessage: text,
+      replyTo: cleanReplyTo,
+      pendingVeto: room.pendingVeto,
+      positionAnalysis: posAnalysis,
+      mode: room.mode,
+      perception: room.perception,
+      model: room.model,
+      commentatorModel: room.commentatorModel,
+      localBaseUrl: room.localBaseUrl,
+      localModel: room.localModel,
+      maxSpeakers: room.maxSpeakers,
+      apiKey,
+      authority: room.authority,
+      career,
+      recentChat: room.chat.slice(-8),
+      agentsDir: room.agentsDir
+    });
+  } else {
+    reply = await chatWithCouncil({
+      fen: room.chess.fen(),
+      pgn: room.chess.pgn(),
+      userMessage: text,
+      replyTo: cleanReplyTo,
+      pendingVeto: room.pendingVeto,
+      positionAnalysis: posAnalysis,
+      mode: room.mode,
+      model: room.model,
+      apiKey,
+      authority: room.authority,
+      recentChat: room.chat.slice(-8)
+    });
+  }
 
   room.stats.totalTokens += reply.tokens || 0;
   if (reply.metaCounts) {
@@ -1319,18 +1474,21 @@ app.post('/api/export/save', (req, res) => {
 });
 
 app.get('/api/matches', (req, res) => {
+  const room = getRoom(req.query.room || 'default');
   res.json({
-    matchesDir: MATCHES_DIR,
-    matches: listSavedMatches(MATCHES_DIR)
+    profile: room.profile,
+    matchesDir: room.matchesDir,
+    matches: listSavedMatches(room.matchesDir)
   });
 });
 
 app.get('/api/matches/:filename', (req, res) => {
+  const room = getRoom(req.query.room || 'default');
   const filename = String(req.params.filename || '');
   if (!/^[A-Za-z0-9._-]+\.md$/.test(filename) || filename.includes('..')) {
     return res.status(400).json({ error: 'Некорректное имя файла' });
   }
-  const fullPath = path.join(MATCHES_DIR, filename);
+  const fullPath = path.join(room.matchesDir, filename);
   if (!fs.existsSync(fullPath)) {
     return res.status(404).json({ error: 'Лог партии не найден' });
   }
@@ -1355,14 +1513,16 @@ function getLanIps() {
 }
 
 app.get('/api/agents', (req, res) => {
-  res.json({ agents: listAgentHarnesses() });
+  const room = getRoom(req.query.room || 'default');
+  res.json({ profile: room.profile, agents: listAgentHarnesses(room.agentsDir) });
 });
 
 app.put('/api/agents/:agentId', (req, res) => {
   try {
+    const room = getRoom(req.body?.roomId || 'default');
     const { fileKind, content } = req.body || {};
-    const saved = saveAgentFile(req.params.agentId, fileKind, content);
-    res.json({ ok: true, ...saved, agents: listAgentHarnesses() });
+    const saved = saveAgentFile(req.params.agentId, fileKind, content, room.agentsDir);
+    res.json({ ok: true, ...saved, agents: listAgentHarnesses(room.agentsDir) });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1376,7 +1536,8 @@ app.post('/api/agents/consolidate', async (req, res) => {
       model: room.model,
       localBaseUrl: room.localBaseUrl,
       localModel: room.localModel,
-      apiKey
+      apiKey,
+      agentsDir: room.agentsDir
     });
     if (result.consolidated > 0) {
       room.stats.totalTokens += result.tokens || 0;
@@ -1388,21 +1549,71 @@ app.post('/api/agents/consolidate', async (req, res) => {
         text: `Фигуры запомнили ${result.consolidated} свежих уроков из текущей партии в свои memory.md.`
       });
     }
-    res.json({ ...result, agents: listAgentHarnesses(), state: serializeState(room) });
+    res.json({ ...result, agents: listAgentHarnesses(room.agentsDir), state: serializeState(room) });
   } catch (err) {
     res.status(500).json({ error: `Ошибка консолидации памяти: ${err.message}` });
   }
 });
 
+// --- Live Agent Bridge Routes (Antigravity Subagents & Isolated Claude Sessions) ---
+
+app.get('/api/bridge/status', (req, res) => {
+  const room = getRoom(req.query.room || 'default');
+  res.json({
+    roomId: room.id,
+    profile: room.profile,
+    architecture: room.architecture,
+    mode: room.mode,
+    perception: room.perception,
+    bridge: getBridgeStatus(room.bridge),
+    fen: room.chess.fen(),
+    pgn: room.chess.pgn()
+  });
+});
+
+app.get('/api/bridge/poll', async (req, res) => {
+  const room = getRoom(req.query.room || 'default');
+  const agentName = String(req.query.name || 'Live Agent');
+  const timeoutSec = Math.max(5, Math.min(parseInt(req.query.timeout || '45', 10) || 45, 115));
+  res.setTimeout((timeoutSec + 10) * 1000);
+  const result = await waitForPending(room.bridge, { agentName, timeoutMs: timeoutSec * 1000 });
+  res.json(result);
+});
+
+app.post('/api/bridge/peek', (req, res) => {
+  const { roomId = 'default', requestId = null } = req.body || {};
+  const room = getRoom(roomId);
+  const result = peekPendingOracle(room.bridge, requestId);
+  if (!result.ok) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.post('/api/bridge/reply', (req, res) => {
+  const { roomId = 'default', requestId = null, agentName = null, payload = {} } = req.body || {};
+  const room = getRoom(roomId);
+  const result = submitAgentReply(room.bridge, { requestId, agentName, payload });
+  if (!result.ok) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.post('/api/bridge/cancel', (req, res) => {
+  const { roomId = 'default' } = req.body || {};
+  const room = getRoom(roomId);
+  const cancelled = cancelPending(room.bridge, 'Отменено игроком в браузере');
+  res.json({ ok: true, cancelled, state: serializeState(room) });
+});
+
 if (require.main === module) {
-  ensureAgentHarnesses();
+  const bootPaths = resolveProfilePaths(DEFAULT_PROFILE);
+  ensureAgentHarnesses(bootPaths.agentsDir);
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n♟️  LivingChess v${APP_VERSION} ("Микрохарнессы + Совет Фигур") запущен!`);
+    console.log(`\n♟️  LivingChess v${APP_VERSION} ("Микрохарнессы + Live Agent Bridge") запущен!`);
+    console.log(`   Profile: ${DEFAULT_PROFILE} (${bootPaths.baseDir})`);
     console.log(`   Desktop: http://localhost:${PORT}`);
     for (const ip of getLanIps()) {
       console.log(`   Mobile (${ip.name}): http://${ip.address}:${PORT}`);
     }
-    console.log(`   Server Free API Key: ${loadDefaultApiKey() ? 'LOADED (gemini_key_free.txt)' : 'NOT FOUND (use BYOK in UI)'}\n`);
+    console.log(`   Server Free API Key: ${loadDefaultApiKey() ? 'LOADED (gemini_key_free.txt)' : 'NOT FOUND (use BYOK or Bridge)'}\n`);
   });
 }
 

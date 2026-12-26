@@ -11,6 +11,7 @@ const bot = require('../engine/bot');
 const mh = require('../engine/micro_harnesses');
 const llm = require('../server/llm_providers');
 const microCouncil = require('../server/micro_council');
+const bridge = require('../server/agent_bridge');
 const server = require('../server/index');
 
 let passed = 0;
@@ -347,6 +348,49 @@ test('Crushing endgame (+20 pawns) does NOT throw absurd vetoes on minor eval dr
     100
   );
   assert.strictEqual(mateDrop.band, 'blunder_mate', 'Mate-in-1 blunder must STILL trigger blunder_mate');
+});
+
+test('Profile isolation separates Claude career, logs, and agent memories completely from default', () => {
+  const defPaths = bridge.resolveProfilePaths('default');
+  const claudePaths = bridge.resolveProfilePaths('claude');
+  assert.notStrictEqual(defPaths.careerFile, claudePaths.careerFile);
+  assert.notStrictEqual(defPaths.matchesDir, claudePaths.matchesDir);
+  assert.notStrictEqual(defPaths.agentsDir, claudePaths.agentsDir);
+  assert.ok(claudePaths.baseDir.includes(path.join('profiles', 'claude')));
+});
+
+test('Live Agent Bridge: blocking poll wakes instantly, peek flags oracle, reply resolves cleanly', async () => {
+  const ch = bridge.createBridgeChannel();
+  const pollPromise = bridge.waitForPending(ch, { agentName: 'Claude', timeoutMs: 5000 });
+  assert.strictEqual(bridge.getBridgeStatus(ch).connected, true);
+  assert.strictEqual(bridge.getBridgeStatus(ch).agentName, 'Claude');
+
+  const reqPromise = bridge.requestFromAgent(ch, {
+    kind: 'move',
+    brief: { attemptedMove: { san: 'Nf3' } },
+    oracleHidden: { band: 'excellent', cpLoss: 0 },
+    timeoutMs: 5000
+  });
+
+  const polled = await pollPromise;
+  assert.strictEqual(polled.pending, true);
+  const reqId = polled.request.requestId;
+  assert.ok(reqId.startsWith('req-'));
+
+  const peekRes = bridge.peekPendingOracle(ch, reqId);
+  assert.strictEqual(peekRes.ok, true);
+  assert.strictEqual(peekRes.oracle.band, 'excellent');
+
+  const subRes = bridge.submitAgentReply(ch, {
+    requestId: reqId,
+    agentName: 'Claude',
+    payload: { verdict: 'approve', speaker: 'knight_g1', message: 'Бодрый прыжок на f3!' }
+  });
+  assert.strictEqual(subRes.ok, true);
+
+  const resolved = await reqPromise;
+  assert.strictEqual(resolved.peekedOracle, true, 'Bridge peek must automatically stamp peekedOracle=true');
+  assert.strictEqual(resolved.payload.message, 'Бодрый прыжок на f3!');
 });
 
 Promise.all(asyncQueue)

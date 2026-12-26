@@ -76,6 +76,7 @@
             <div class="thinking-overlay hidden" id="thinkingOverlay">
               <div class="spinner"></div>
               <span id="thinkingText">Фигуры совещаются…</span>
+              <button type="button" class="overlay-cancel-btn hidden" id="btnCancelBridge" title="Отменить ожидание агента">✕</button>
             </div>
           </div>
         </div>
@@ -128,6 +129,12 @@
             <span title="Перехваты штурвала">🔥 <b id="statTakeover">0</b></span>
             <span title="Потрачено токенов">🪙 <b id="statTok">0</b></span>
           </div>
+        </div>
+
+        <div class="bridge-bar hidden" id="bridgeBar">
+          <span class="bridge-dot" id="bridgeDot"></span>
+          <span class="bridge-text" id="bridgeText">Ожидание живого агента (Antigravity / Claude)…</span>
+          <button type="button" class="bridge-copy-btn" id="btnCopyClaudePrompt" title="Скопировать изолированный промпт для вкладки Claude (0 доступа к памяти Джемини)">📋 Промпт Claude</button>
         </div>
 
         <div class="chat-feed" id="chatFeed"></div>
@@ -201,9 +208,15 @@
         <select id="selRenderer"></select>
       </div>
 
-      <div class="field">
-        <label for="selBotLevel">Противник за чёрных (локальный бот, 0 токенов)</label>
-        <select id="selBotLevel"></select>
+      <div class="field-grid">
+        <div class="field">
+          <label for="selBotLevel">Противник за чёрных (0 токенов)</label>
+          <select id="selBotLevel"></select>
+        </div>
+        <div class="field">
+          <label for="selProfile">Профиль памяти и карьеры</label>
+          <select id="selProfile"></select>
+        </div>
       </div>
 
       <div class="field-grid">
@@ -224,7 +237,12 @@
         </div>
       </div>
 
-      <div class="field-grid">
+      <div class="bridge-info-box hidden" id="bridgeInfoBox">
+        <strong>🤖 Режим Live Agent Bridge (0 API-ключа)</strong>
+        <p>Доска ждёт живого субагента Antigravity (Hydrogen / Helium / Neon) или отдельную изолированную вкладку <b>Claude</b> через <code>node scripts/chess_cli.mjs poll</code>.</p>
+      </div>
+
+      <div class="field-grid" id="apiModelsRow">
         <div class="field">
           <label for="selModel">Главный мозг (тронутая / Король)</label>
           <select id="selModel"></select>

@@ -5,7 +5,7 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "test:unit": "node --check server/index.js && node --check server/llm_providers.js && node --check server/gemini_council.js && node --check server/micro_council.js && node --check engine/bot.js && node --check engine/authority.js && node --check engine/personalities.js && node --check engine/micro_harnesses.js && node --check public/app.js && node --check public/renderers/board2d.js && node scripts/test_authority.js",
+    "test:unit": "node --check server/index.js && node --check server/agent_bridge.js && node --check server/llm_providers.js && node --check server/gemini_council.js && node --check server/micro_council.js && node --check scripts/chess_cli.mjs && node --check engine/bot.js && node --check engine/authority.js && node --check engine/personalities.js && node --check engine/micro_harnesses.js && node --check public/app.js && node --check public/renderers/board2d.js && node scripts/test_authority.js",
     "version:sync": "node scripts/sync_version.mjs",
     "version:check": "node scripts/sync_version.mjs --check",
     "test": "npm run version:check && npm run test:unit"
