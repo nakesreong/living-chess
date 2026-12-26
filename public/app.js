@@ -22,6 +22,7 @@
     skinId: localStorage.getItem('living_chess_skin') || 'staunton_classic',
     rendererId: localStorage.getItem('living_chess_renderer') || 'dom-2d',
     activeRenderer: null,
+    lastStateVersion: 0,
     replyTarget: null, // { id, agentId, sender, piece, square, color, text }
     bannerPayload: null,
     lastGameOverShown: null,
@@ -122,6 +123,13 @@
       if (veto.threatArrow) {
         arrows.push({ from: veto.threatArrow.from, to: veto.threatArrow.to, color: '#f43f5e', dashed: true });
       }
+    } else if (state.game.lastTakeoverMove) {
+      arrows.push({
+        from: state.game.lastTakeoverMove.from,
+        to: state.game.lastTakeoverMove.to,
+        color: '#f97316',
+        dashed: false
+      });
     }
 
     return {
@@ -196,6 +204,7 @@
         body: JSON.stringify({ from, to, promotion, apiKey: state.apiKey })
       });
       state.game = res.state;
+      state.lastStateVersion = state.game.stateVersion || state.lastStateVersion;
 
       if (res.verdict === 'veto') {
         window.ChessSound.veto();
@@ -558,8 +567,9 @@
         body: JSON.stringify({ message, replyTo, isHintRequest, apiKey: state.apiKey })
       });
       state.game = res.state;
+      state.lastStateVersion = state.game.stateVersion || state.lastStateVersion;
       state.arrows = [];
-      if (res.reply?.suggestedMove && !res.executedFromPersuasion) {
+      if (res.reply?.suggestedMove && !res.executedFromPersuasion && !res.executedTakeover) {
         state.arrows.push({
           from: res.reply.suggestedMove.from,
           to: res.reply.suggestedMove.to,
@@ -567,7 +577,8 @@
           dashed: false
         });
       }
-      if (res.executedFromPersuasion) window.ChessSound.accept();
+      if (res.executedTakeover) window.ChessSound.takeover();
+      else if (res.executedFromPersuasion) window.ChessSound.accept();
       renderAll();
     } catch (err) {
       alert(err.message);
@@ -905,15 +916,47 @@
     });
   });
 
-  // Live instant preview when picking Theme / Skin in Settings!
+  // Live instant preview + immediate local & server persistence when picking Theme / Skin / Renderer!
+  function persistUiPrefsLive() {
+    localStorage.setItem('living_chess_theme', state.themeId);
+    localStorage.setItem('living_chess_skin', state.skinId);
+    localStorage.setItem('living_chess_renderer', state.rendererId);
+    api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        uiPrefs: {
+          themeId: state.themeId,
+          skinId: state.skinId,
+          rendererId: state.rendererId
+        }
+      })
+    })
+      .then((updated) => {
+        if (updated?.stateVersion) state.lastStateVersion = updated.stateVersion;
+      })
+      .catch(() => {
+        // Non-fatal if offline; localStorage already saved it
+      });
+  }
+
   $('selTheme').addEventListener('change', (e) => {
     state.themeId = e.target.value;
     window.LivingThemes.applyBoardTheme(state.themeId);
     renderBoard();
+    persistUiPrefsLive();
   });
   $('selSkin').addEventListener('change', (e) => {
     state.skinId = e.target.value;
     renderBoard();
+    persistUiPrefsLive();
+  });
+  $('selRenderer').addEventListener('change', (e) => {
+    const nextRenderer = e.target.value;
+    if (nextRenderer !== state.rendererId) {
+      mountRenderer(nextRenderer);
+      renderBoard();
+    }
+    persistUiPrefsLive();
   });
 
   $('selArchitecture').addEventListener('change', syncSettingsVisibility);
@@ -959,6 +1002,7 @@
     $('inpLocalBaseUrl').value = state.game.localBaseUrl || state.meta?.defaultLocalBaseUrl || 'http://localhost:11434/v1';
     $('inpLocalModel').value = state.game.localModel || state.meta?.defaultLocalModel || 'gemma3:4b';
     $('selPerception').value = state.game.perception;
+    $('selAgentTakeover').value = state.game.allowAgentTakeover === false ? 'off' : 'on';
     $('inpApiKey').value = state.apiKey;
     $('keyStatusHint').textContent = state.game.hasServerKey
       ? '✓ Бесплатный ключ сервера (gemini_key_free.txt) активен'
@@ -979,6 +1023,7 @@
     const localBaseUrl = $('inpLocalBaseUrl').value.trim();
     const localModel = $('inpLocalModel').value.trim();
     const perception = $('selPerception').value;
+    const allowAgentTakeover = $('selAgentTakeover').value !== 'off';
     const nextRenderer = $('selRenderer').value;
 
     state.themeId = $('selTheme').value;
@@ -1007,25 +1052,47 @@
         commentatorModel,
         localBaseUrl,
         localModel,
-        perception
+        perception,
+        allowAgentTakeover,
+        uiPrefs: {
+          themeId: state.themeId,
+          skinId: state.skinId,
+          rendererId: state.rendererId
+        }
       })
     });
+    state.lastStateVersion = state.game.stateVersion || state.lastStateVersion;
     $('settingsModal').classList.add('hidden');
     renderAll();
   });
 
-  // Gentle 4s heartbeat for Live Bridge online dot ONLY while in bridge mode
+  // Gentle 2.5s heartbeat for Live Bridge online dot + real-time sync on proactive Agent Takeover moves!
   setInterval(async () => {
     if (!state.game || state.game.architecture !== 'bridge') return;
     try {
       const st = await api('/api/bridge/status');
       state.game.bridge = st.bridge;
       state.game.profile = st.profile;
+      state.game.allowAgentTakeover = st.allowAgentTakeover;
       renderBridgeBar();
+
+      if (!state.busy && st.stateVersion && st.stateVersion !== state.lastStateVersion) {
+        const prevTakeovers = state.game.stats?.takeovers || 0;
+        const prevMoves = state.game.stats?.playerMoves || 0;
+        const fresh = await api('/api/state');
+        state.game = fresh;
+        state.lastStateVersion = fresh.stateVersion || st.stateVersion;
+        if ((fresh.stats?.takeovers || 0) > prevTakeovers) {
+          window.ChessSound.takeover();
+        } else if ((fresh.stats?.playerMoves || 0) > prevMoves) {
+          window.ChessSound.move();
+        }
+        renderAll();
+      }
     } catch {
       // Ignore transient poll errors
     }
-  }, 4000);
+  }, 2500);
 
   // Bootstrap
   async function init() {
@@ -1056,6 +1123,22 @@
       .join('');
 
     state.game = await api('/api/state');
+    state.lastStateVersion = state.game.stateVersion || 1;
+    if (state.game.uiPrefs) {
+      if (state.game.uiPrefs.themeId) {
+        state.themeId = state.game.uiPrefs.themeId;
+        localStorage.setItem('living_chess_theme', state.themeId);
+        window.LivingThemes.applyBoardTheme(state.themeId);
+      }
+      if (state.game.uiPrefs.skinId) {
+        state.skinId = state.game.uiPrefs.skinId;
+        localStorage.setItem('living_chess_skin', state.skinId);
+      }
+      if (state.game.uiPrefs.rendererId && state.game.uiPrefs.rendererId !== state.rendererId) {
+        localStorage.setItem('living_chess_renderer', state.game.uiPrefs.rendererId);
+        mountRenderer(state.game.uiPrefs.rendererId);
+      }
+    }
     renderAll();
   }
 

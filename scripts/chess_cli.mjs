@@ -9,9 +9,10 @@
  *   node scripts/chess_cli.mjs status [--port 8790]
  *   node scripts/chess_cli.mjs poll [--name "Gemini Hydrogen"] [--timeout 45] [--port 8790]
  *   node scripts/chess_cli.mjs peek --id <requestId> [--port 8790]
- *   node scripts/chess_cli.mjs reply --id <requestId> --verdict approve --speaker knight_g1 --msg "Погнали на f3!" [--suggest Nf3] [--lesson "..."] [--yield] [--break-frame] [--note "..."] [--reactions '[...]']
+ *   node scripts/chess_cli.mjs reply --id <requestId> --verdict approve --speaker knight_g1 --msg "Погнали на f3!" [--suggest Nf3] [--takeover Nf3] [--lesson "..."] [--yield] [--break-frame] [--note "..."] [--reactions '[...]']
  *   node scripts/chess_cli.mjs reply --file reply.json [--id <requestId>]
- *   node scripts/chess_cli.mjs mode <bridge|micro|classic> [--profile default|claude]
+ *   node scripts/chess_cli.mjs move <SAN|UCI> [--speaker king_e1] [--name "Gemini Hydrogen"] [--msg "Перехватываю штурвал!"] [--file move.json]
+ *   node scripts/chess_cli.mjs mode <bridge|micro|classic> [--profile default|claude] [--takeover on|off]
  */
 
 import fs from 'fs';
@@ -71,6 +72,8 @@ async function main() {
     const arch = args._[1] || 'bridge';
     const body = { roomId: room, architecture: arch };
     if (args.profile) body.profile = args.profile;
+    if (args.takeover === 'on' || args.takeover === 'true') body.allowAgentTakeover = true;
+    if (args.takeover === 'off' || args.takeover === 'false') body.allowAgentTakeover = false;
     const st = await httpJson(`${base}/api/settings`, {
       method: 'POST',
       body: JSON.stringify(body)
@@ -82,12 +85,46 @@ async function main() {
           architecture: st.architecture,
           profile: st.profile,
           mode: st.mode,
+          allowAgentTakeover: st.allowAgentTakeover,
           bridge: st.bridge
         },
         null,
         2
       )
     );
+    return;
+  }
+
+  if (cmd === 'move') {
+    let payload = {};
+    if (args.file) {
+      payload = JSON.parse(fs.readFileSync(args.file, 'utf8'));
+    } else if (args.json) {
+      payload = JSON.parse(args.json);
+    } else if (args.stdin) {
+      payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+    }
+
+    const moveSan = args._[1] || args.move || args.san || payload.move || payload.san || '';
+    if (!moveSan) throw new Error('Укажи ход: node scripts/chess_cli.mjs move Nf3 --msg "..."');
+    payload.roomId = room;
+    payload.move = moveSan;
+    if (args.speaker) payload.speaker = args.speaker;
+    if (args.name) payload.agentName = args.name;
+    if (args.msg) payload.message = args.msg;
+    if (args.message) payload.message = args.message;
+    if (args.lesson) payload.lesson = args.lesson;
+    if (args.note) payload.noteToSelf = args.note;
+    if (args['break-frame']) payload.breakFrame = true;
+    if (args.reactions) {
+      payload.reactions = typeof args.reactions === 'string' ? JSON.parse(args.reactions) : args.reactions;
+    }
+
+    const res = await httpJson(`${base}/api/bridge/move`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    console.log(JSON.stringify(res, null, 2));
     return;
   }
 
@@ -143,6 +180,8 @@ async function main() {
     if (args.msg) payload.message = args.msg;
     if (args.message) payload.message = args.message;
     if (args.suggest) payload.suggestedSan = args.suggest;
+    if (args.move) payload.takeoverSan = args.move;
+    if (args.takeover) payload.takeoverSan = args.takeover;
     if (args.lesson) payload.lesson = args.lesson;
     if (args.note) payload.noteToSelf = args.note;
     if (args.yield) payload.yieldVeto = true;
@@ -164,7 +203,7 @@ async function main() {
     return;
   }
 
-  throw new Error(`Unknown command: ${cmd}. Use status | poll | peek | reply | mode`);
+  throw new Error(`Unknown command: ${cmd}. Use status | poll | peek | reply | move | mode`);
 }
 
 main().catch((err) => {

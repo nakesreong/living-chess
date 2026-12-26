@@ -13,6 +13,64 @@ const { Chess } = require('chess.js');
 const { version: APP_VERSION } = require('../package.json');
 
 const MATCHES_DIR = path.join(__dirname, '..', 'data', 'matches');
+const CONFIG_FILE = path.join(__dirname, '..', 'data', 'config.json');
+
+const DEFAULT_UI_PREFS = {
+  themeId: 'walnut',
+  skinId: 'staunton_classic',
+  rendererId: 'dom-2d'
+};
+
+function loadSavedConfig(configFile = CONFIG_FILE) {
+  try {
+    if (!configFile || !fs.existsSync(configFile)) return {};
+    const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSavedConfig(room, configFile = CONFIG_FILE) {
+  if (!configFile || room.disableDiskLog || room.id !== 'default') return null;
+  try {
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    const payload = {
+      profile: room.profile,
+      mode: room.mode,
+      architecture: room.architecture,
+      maxSpeakers: room.maxSpeakers,
+      botLevel: room.botLevel,
+      model: room.model,
+      commentatorModel: room.commentatorModel,
+      localBaseUrl: room.localBaseUrl,
+      localModel: room.localModel,
+      perception: room.perception,
+      allowAgentTakeover: room.allowAgentTakeover !== false,
+      uiPrefs: {
+        themeId: room.uiPrefs?.themeId || DEFAULT_UI_PREFS.themeId,
+        skinId: room.uiPrefs?.skinId || DEFAULT_UI_PREFS.skinId,
+        rendererId: room.uiPrefs?.rendererId || DEFAULT_UI_PREFS.rendererId
+      },
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${configFile}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmp, configFile);
+    } catch {
+      fs.writeFileSync(configFile, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // Ignore cleanup
+      }
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
 
 const {
   BOT_LEVELS,
@@ -45,10 +103,13 @@ const {
   generateTakeoverSpeech
 } = require('./gemini_council');
 const {
+  AGENT_PROFILES,
   ensureAgentHarnesses,
   listAgentHarnesses,
   saveAgentFile,
+  appendAgentMemory,
   buildPieceTracker,
+  formatSpeakerLabel,
   clampSpeakers
 } = require('../engine/micro_harnesses');
 const {
@@ -59,6 +120,8 @@ const {
 const {
   sanitizeProfileName,
   resolveProfilePaths,
+  resolveLegalSuggestion,
+  resolveAgentDescriptor,
   createBridgeChannel,
   getBridgeStatus,
   waitForPending,
@@ -185,15 +248,30 @@ function makeUniqueMatchFilename(matchesDir = MATCHES_DIR) {
 
 function createRoom(id = 'default', opts = {}) {
   const chess = new Chess();
-  const profile = sanitizeProfileName(opts.profile || DEFAULT_PROFILE);
+  const configFile = opts.configFile !== undefined ? opts.configFile : (id === 'default' && !opts.disableDiskLog ? CONFIG_FILE : null);
+  const saved = configFile ? loadSavedConfig(configFile) : {};
+  const cliHasProfile = process.argv.includes('--profile') || Boolean(process.env.LIVING_CHESS_PROFILE);
+  const profile = sanitizeProfileName(opts.profile || (cliHasProfile ? DEFAULT_PROFILE : (saved.profile || DEFAULT_PROFILE)));
   const paths = resolveProfilePaths(profile);
   const careerFile = opts.careerFile || paths.careerFile;
   const matchesDir = opts.matchesDir || paths.matchesDir;
   const agentsDir = opts.agentsDir || paths.agentsDir;
   const career = loadCareer(careerFile);
-  const mode = opts.mode || 'coop';
+  const mode = opts.mode || saved.mode || 'coop';
   const startAuthority = typeof opts.authority === 'number' ? clamp(opts.authority) : career.baselineAuthority;
-  const arch = ['micro', 'classic', 'bridge'].includes(opts.architecture) ? opts.architecture : 'micro';
+  const archCandidate = opts.architecture || saved.architecture || 'micro';
+  const arch = ['micro', 'classic', 'bridge'].includes(archCandidate) ? archCandidate : 'micro';
+  const allowAgentTakeover =
+    typeof opts.allowAgentTakeover === 'boolean'
+      ? opts.allowAgentTakeover
+      : typeof saved.allowAgentTakeover === 'boolean'
+        ? saved.allowAgentTakeover
+        : true;
+  const uiPrefs = {
+    themeId: opts.uiPrefs?.themeId || saved.uiPrefs?.themeId || DEFAULT_UI_PREFS.themeId,
+    skinId: opts.uiPrefs?.skinId || saved.uiPrefs?.skinId || DEFAULT_UI_PREFS.skinId,
+    rendererId: opts.uiPrefs?.rendererId || saved.uiPrefs?.rendererId || DEFAULT_UI_PREFS.rendererId
+  };
 
   if (!opts.disableDiskLog) {
     ensureAgentHarnesses(agentsDir);
@@ -202,25 +280,30 @@ function createRoom(id = 'default', opts = {}) {
   const room = {
     id,
     chess,
+    configFile,
     profile,
     careerFile,
     matchesDir,
     agentsDir,
     mode,
     architecture: arch,
-    maxSpeakers: clampSpeakers(opts.maxSpeakers || 4),
-    botLevel: opts.botLevel || 'club',
-    model: opts.model || 'gemini-3-flash-preview',
-    commentatorModel: opts.commentatorModel || 'same',
-    localBaseUrl: opts.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
-    localModel: opts.localModel || DEFAULT_LOCAL_MODEL,
-    perception: opts.perception || 'eyes',
+    maxSpeakers: clampSpeakers(opts.maxSpeakers ?? saved.maxSpeakers ?? 4),
+    botLevel: opts.botLevel || saved.botLevel || 'club',
+    model: opts.model || saved.model || 'gemini-3-flash-preview',
+    commentatorModel: opts.commentatorModel || saved.commentatorModel || 'same',
+    localBaseUrl: opts.localBaseUrl || saved.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
+    localModel: opts.localModel || saved.localModel || DEFAULT_LOCAL_MODEL,
+    perception: opts.perception || saved.perception || 'eyes',
+    allowAgentTakeover,
+    uiPrefs,
+    stateVersion: (opts.prevStateVersion || 0) + 1,
     authority: startAuthority,
     goodMoveStreak: 0,
     pendingVeto: null,
     pendingRisks: [],
     lastBlackMove: null,
     lastWhiteMove: null,
+    lastTakeoverMove: null,
     lastEventNote: null,
     careerRecorded: false,
     memoryConsolidated: false,
@@ -248,6 +331,10 @@ function createRoom(id = 'default', opts = {}) {
   };
   rooms.set(id, room);
   return room;
+}
+
+function bumpStateVersion(room) {
+  room.stateVersion = (room.stateVersion || 0) + 1;
 }
 
 function getRoom(id = 'default') {
@@ -279,6 +366,7 @@ function appendChat(room, entry, opts = {}) {
   }
 
   // Never truncate room.chat — keep 100% of every match from move 1 to checkmate!
+  bumpStateVersion(room);
   if (!opts.skipFlush) {
     persistMatchLogLive(room);
   }
@@ -311,7 +399,10 @@ function formatChatTag(m) {
   } else if (m.kind === 'warn') {
     tags.push(`[ПРЕДУПРЕЖДЕНИЕ${m.moveSan ? `: ${m.moveSan}` : ''}]`);
   } else if (m.kind === 'takeover') {
-    tags.push(`[ПЕРЕХВАТ${m.attemptedSan ? `: вместо ${m.attemptedSan} → ${m.suggestedSan || ''}` : ''}]`);
+    const det = m.attemptedSan
+      ? `: вместо ${m.attemptedSan} → ${m.suggestedSan || m.moveSan || ''}`
+      : (m.moveSan || m.suggestedSan ? `: ${m.moveSan || m.suggestedSan}` : '');
+    tags.push(`[ПЕРЕХВАТ${det}]`);
   } else if (m.kind === 'override') {
     tags.push('[FORCE OVERRIDE]');
   } else if (m.kind === 'accept') {
@@ -535,6 +626,9 @@ function serializeState(room) {
     localBaseUrl: room.localBaseUrl,
     localModel: room.localModel,
     perception: room.perception,
+    allowAgentTakeover: room.allowAgentTakeover !== false,
+    uiPrefs: room.uiPrefs || DEFAULT_UI_PREFS,
+    stateVersion: room.stateVersion || 1,
     pieceTracker: buildPieceTracker(chess.history({ verbose: true })),
     bridge: getBridgeStatus(room.bridge),
     authority: room.authority,
@@ -550,6 +644,7 @@ function serializeState(room) {
     pendingVeto: room.pendingVeto,
     lastWhiteMove: room.lastWhiteMove,
     lastBlackMove: room.lastBlackMove,
+    lastTakeoverMove: room.lastTakeoverMove || null,
     stats: room.stats,
     chat: room.chat,
     logFilename: room.logFilename,
@@ -559,13 +654,15 @@ function serializeState(room) {
 }
 
 function executeWhiteThenBlack(room, from, to, promotion = 'q', opts = {}) {
-  const { onAfterWhiteMove = null } = opts;
+  const { onAfterWhiteMove = null, isTakeover = false } = opts;
   const moveNum = Math.floor(room.chess.history().length / 2) + 1;
   const wMove = room.chess.move({ from, to, promotion });
   if (!wMove) return { ok: false, error: 'Нелегальный ход белых' };
   room.lastWhiteMove = { from: wMove.from, to: wMove.to, san: wMove.san };
+  room.lastTakeoverMove = isTakeover ? { from: wMove.from, to: wMove.to, san: wMove.san } : null;
   room.stats.playerMoves++;
   room.pendingVeto = null;
+  bumpStateVersion(room);
 
   appendChat(
     room,
@@ -761,6 +858,9 @@ app.post('/api/new-game', (req, res) => {
     localBaseUrl: localBaseUrl || prev?.localBaseUrl || DEFAULT_LOCAL_BASE_URL,
     localModel: localModel || prev?.localModel || DEFAULT_LOCAL_MODEL,
     perception: perception || prev?.perception || 'eyes',
+    allowAgentTakeover: prev?.allowAgentTakeover,
+    uiPrefs: prev?.uiPrefs,
+    prevStateVersion: prev?.stateVersion || 0,
     authority,
     bridge: prev?.bridge
   });
@@ -779,7 +879,9 @@ app.post('/api/settings', (req, res) => {
     commentatorModel,
     localBaseUrl,
     localModel,
-    perception
+    perception,
+    allowAgentTakeover,
+    uiPrefs
   } = req.body || {};
   const room = getRoom(roomId);
   if (profile) {
@@ -827,6 +929,16 @@ app.post('/api/settings', (req, res) => {
   if (typeof localBaseUrl === 'string' && localBaseUrl.trim()) room.localBaseUrl = localBaseUrl.trim();
   if (typeof localModel === 'string' && localModel.trim()) room.localModel = localModel.trim();
   if (perception === 'eyes' || perception === 'pure') room.perception = perception;
+  if (typeof allowAgentTakeover === 'boolean') room.allowAgentTakeover = allowAgentTakeover;
+  if (uiPrefs && typeof uiPrefs === 'object') {
+    room.uiPrefs = {
+      themeId: typeof uiPrefs.themeId === 'string' && uiPrefs.themeId ? uiPrefs.themeId : (room.uiPrefs?.themeId || DEFAULT_UI_PREFS.themeId),
+      skinId: typeof uiPrefs.skinId === 'string' && uiPrefs.skinId ? uiPrefs.skinId : (room.uiPrefs?.skinId || DEFAULT_UI_PREFS.skinId),
+      rendererId: typeof uiPrefs.rendererId === 'string' && uiPrefs.rendererId ? uiPrefs.rendererId : (room.uiPrefs?.rendererId || DEFAULT_UI_PREFS.rendererId)
+    };
+  }
+  bumpStateVersion(room);
+  saveSavedConfig(room, room.configFile);
   res.json(serializeState(room));
 });
 
@@ -989,6 +1101,71 @@ app.post('/api/attempt-move', async (req, res) => {
     room.stats.oraclePeeks += council.metaCounts.oraclePeeks || 0;
     room.stats.frameBreaks += council.metaCounts.frameBreaks || 0;
     room.stats.selfNotes += council.metaCounts.selfNotes || 0;
+  }
+
+  // Live Agent Takeover during a move attempt (Bridge agent grabs the wheel and plays another legal move!)
+  if (council.verdict === 'takeover' && council.takeoverMove) {
+    const tm = council.takeoverMove;
+    room.stats.takeovers++;
+    const exec = executeWhiteThenBlack(room, tm.from, tm.to, tm.promotion || 'q', {
+      isTakeover: true,
+      onAfterWhiteMove: (_wMove, moveNum) => {
+        appendChat(
+          room,
+          {
+            sender: `🔥 ${council.speakerLabel} [ПЕРЕХВАТ]`,
+            agentId: council.agentId || null,
+            piece: council.speakerPiece,
+            square: tm.to,
+            emoji: '🔥',
+            color: '#f97316',
+            kind: 'takeover',
+            moveNum,
+            moveSan: tm.san,
+            attemptedSan: analysis.move.san,
+            suggestedSan: tm.san,
+            lesson: council.lesson,
+            peekedOracle: Boolean(council.peekedOracle),
+            brokeFrame: Boolean(council.brokeFrame),
+            savedNote: council.savedNote || '',
+            text: council.message
+          },
+          { skipFlush: true }
+        );
+        for (const r of council.reactions || []) {
+          appendChat(
+            room,
+            {
+              sender: r.label,
+              agentId: r.agentId || null,
+              piece: r.piece,
+              square: r.square,
+              emoji: r.emoji,
+              color: r.color,
+              kind: 'reaction',
+              moveNum,
+              suggestedSan: r.suggestedSan || '',
+              peekedOracle: Boolean(r.peekedOracle),
+              brokeFrame: Boolean(r.brokeFrame),
+              savedNote: r.savedNote || '',
+              text: r.text
+            },
+            { skipFlush: true }
+          );
+        }
+      }
+    });
+
+    return res.json({
+      verdict: 'takeover',
+      executed: true,
+      takeoverMove: tm,
+      attemptedSan: analysis.move.san,
+      whiteMove: exec.whiteMove,
+      blackMove: exec.blackMove,
+      council,
+      state: serializeState(room)
+    });
   }
 
   if (council.verdict === 'veto') {
@@ -1405,7 +1582,68 @@ app.post('/api/chat', async (req, res) => {
   };
 
   let executedFromPersuasion = null;
-  if (room.pendingVeto && reply.yieldVeto) {
+  let executedTakeover = null;
+  if (
+    reply.takeoverMove &&
+    room.allowAgentTakeover !== false &&
+    !room.chess.isGameOver() &&
+    room.chess.turn() === 'w'
+  ) {
+    const tm = reply.takeoverMove;
+    const prevAttemptedSan = room.pendingVeto?.attemptedSan || '';
+    room.stats.takeovers++;
+    const exec = executeWhiteThenBlack(room, tm.from, tm.to, tm.promotion || 'q', {
+      isTakeover: true,
+      onAfterWhiteMove: (_wMove, moveNum) => {
+        appendChat(
+          room,
+          {
+            sender: `🔥 ${reply.speakerLabel} [ПЕРЕХВАТ]`,
+            agentId: reply.agentId || null,
+            piece: reply.speakerPiece,
+            square: tm.to,
+            emoji: '🔥',
+            color: '#f97316',
+            kind: 'takeover',
+            moveNum,
+            moveSan: tm.san,
+            attemptedSan: prevAttemptedSan || undefined,
+            suggestedSan: tm.san,
+            lesson: reply.lesson,
+            peekedOracle: Boolean(reply.peekedOracle),
+            brokeFrame: Boolean(reply.brokeFrame),
+            savedNote: reply.savedNote || '',
+            text: reply.message
+          },
+          { skipFlush: true }
+        );
+        for (const r of reply.reactions || []) {
+          appendChat(
+            room,
+            {
+              sender: r.label,
+              agentId: r.agentId || null,
+              piece: r.piece,
+              square: r.square,
+              emoji: r.emoji,
+              color: r.color,
+              kind: 'reaction',
+              moveNum,
+              suggestedSan: r.suggestedSan || '',
+              peekedOracle: Boolean(r.peekedOracle),
+              brokeFrame: Boolean(r.brokeFrame),
+              savedNote: r.savedNote || '',
+              text: r.text
+            },
+            { skipFlush: true }
+          );
+        }
+      }
+    });
+    if (exec.ok) {
+      executedTakeover = { move: tm, whiteMove: exec.whiteMove, blackMove: exec.blackMove };
+    }
+  } else if (room.pendingVeto && reply.yieldVeto) {
     const veto = room.pendingVeto;
     room.stats.vetoesPersuaded++;
     if (room.mode === 'coop') {
@@ -1428,6 +1666,7 @@ app.post('/api/chat', async (req, res) => {
   res.json({
     reply,
     executedFromPersuasion,
+    executedTakeover,
     state: serializeState(room)
   });
 });
@@ -1565,9 +1804,174 @@ app.get('/api/bridge/status', (req, res) => {
     architecture: room.architecture,
     mode: room.mode,
     perception: room.perception,
+    allowAgentTakeover: room.allowAgentTakeover !== false,
+    stateVersion: room.stateVersion || 1,
     bridge: getBridgeStatus(room.bridge),
     fen: room.chess.fen(),
     pgn: room.chess.pgn()
+  });
+});
+
+/**
+ * Proactive Agent Takeover: live agent grabs the wheel and executes a legal White move
+ * directly on the board at any time during White's turn (without waiting for the player!).
+ */
+app.post('/api/bridge/move', (req, res) => {
+  const {
+    roomId = 'default',
+    move = '',
+    san = '',
+    speaker = null,
+    agentId = null,
+    message = '',
+    msg = '',
+    lesson = '',
+    breakFrame = false,
+    noteToSelf = '',
+    reactions = [],
+    agentName = null
+  } = req.body || {};
+
+  const room = getRoom(roomId);
+  if (room.allowAgentTakeover === false) {
+    return res.status(403).json({ ok: false, error: 'Перехват управления отключён в настройках партии' });
+  }
+  if (room.chess.isGameOver()) {
+    return res.status(400).json({ ok: false, error: 'Партия уже завершена' });
+  }
+  if (room.chess.turn() !== 'w') {
+    return res.status(400).json({ ok: false, error: 'Сейчас не ход белых' });
+  }
+
+  const fenBefore = room.chess.fen();
+  const moveStr = String(move || san || '').trim();
+  const resolved = resolveLegalSuggestion(fenBefore, moveStr);
+  if (!resolved) {
+    return res.status(400).json({
+      ok: false,
+      error: `Нелегальный ход «${moveStr}». Легальные ходы: ${room.chess.moves().join(', ')}`
+    });
+  }
+
+  if (agentName) {
+    room.bridge.lastAgentName = String(agentName).slice(0, 60);
+    room.bridge.lastPollAt = Date.now();
+  }
+
+  const tracker = buildPieceTracker(room.chess.history({ verbose: true }));
+  const boardBefore = new Chess(fenBefore);
+  const pieceAgentId = speaker || agentId || tracker[resolved.from] || 'king_e1';
+  const sp = resolveAgentDescriptor(
+    pieceAgentId,
+    { agentId: pieceAgentId, square: resolved.from },
+    tracker,
+    boardBefore,
+    resolved.from
+  );
+  const finalType = resolved.promotion || resolved.piece;
+  const finalLabel = formatSpeakerLabel(sp.agentId, resolved.to, finalType);
+  const finalText = String(message || msg || '').trim() || `Перехватываю управление, Капитан — играю ${resolved.san}!`;
+
+  let savedNote = '';
+  const cleanNote = typeof noteToSelf === 'string' ? noteToSelf.trim().slice(0, 220) : '';
+  if (cleanNote && !room.disableDiskLog) {
+    const written = appendAgentMemory(sp.agentId, cleanNote, { tag: 'сам записал', agentsDir: room.agentsDir });
+    if (written) savedNote = cleanNote;
+  }
+
+  const parsedReactions = Array.isArray(reactions)
+    ? reactions
+        .slice(0, 5)
+        .map((r) => {
+          const text = String(r.text || r.message || r.msg || '').trim();
+          if (!text) return null;
+          const rAgentId = r.agentId || r.speaker;
+          let rd;
+          if (rAgentId && AGENT_PROFILES[rAgentId]) {
+            rd = resolveAgentDescriptor(rAgentId, { agentId: rAgentId, square: r.square || '' }, tracker, boardBefore, r.square || null);
+          } else {
+            const d = describePiece(r.piece || 'N', r.square || '');
+            rd = { agentId: null, piece: d.type, square: d.square, label: r.label || d.label, emoji: d.emoji, color: d.color };
+          }
+          return {
+            agentId: rd.agentId,
+            piece: rd.piece,
+            square: r.square || rd.square,
+            label: r.label || rd.label,
+            emoji: rd.emoji,
+            color: rd.color,
+            text,
+            brokeFrame: Boolean(r.breakFrame || r.brokeFrame)
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  if (room.bridge.pending) {
+    cancelPending(room.bridge, 'Агент перехватил ход напрямую');
+  }
+
+  room.stats.takeovers++;
+  if (breakFrame) room.stats.frameBreaks = (room.stats.frameBreaks || 0) + 1;
+  if (savedNote) room.stats.selfNotes = (room.stats.selfNotes || 0) + 1;
+
+  const exec = executeWhiteThenBlack(room, resolved.from, resolved.to, resolved.promotion || 'q', {
+    isTakeover: true,
+    onAfterWhiteMove: (_wMove, moveNum) => {
+      appendChat(
+        room,
+        {
+          sender: `🔥 ${finalLabel} [ПЕРЕХВАТ]`,
+          agentId: sp.agentId,
+          piece: finalType.toUpperCase(),
+          square: resolved.to,
+          emoji: '🔥',
+          color: '#f97316',
+          kind: 'takeover',
+          moveNum,
+          moveSan: resolved.san,
+          suggestedSan: resolved.san,
+          lesson: String(lesson || '').trim(),
+          brokeFrame: Boolean(breakFrame),
+          savedNote,
+          text: finalText
+        },
+        { skipFlush: true }
+      );
+      for (const r of parsedReactions) {
+        appendChat(
+          room,
+          {
+            sender: r.label,
+            agentId: r.agentId || null,
+            piece: r.piece,
+            square: r.square,
+            emoji: r.emoji,
+            color: r.color,
+            kind: 'reaction',
+            moveNum,
+            brokeFrame: Boolean(r.brokeFrame),
+            text: r.text
+          },
+          { skipFlush: true }
+        );
+      }
+    }
+  });
+
+  if (!exec.ok) {
+    return res.status(400).json({ ok: false, error: exec.error });
+  }
+
+  res.json({
+    ok: true,
+    takeoverMove: { from: resolved.from, to: resolved.to, san: resolved.san },
+    whiteMove: exec.whiteMove,
+    blackMove: exec.blackMove,
+    stateVersion: room.stateVersion,
+    fen: room.chess.fen(),
+    pgn: room.chess.pgn(),
+    status: getGameStatus(room.chess)
   });
 });
 
@@ -1620,6 +2024,8 @@ if (require.main === module) {
 module.exports = {
   app,
   createRoom,
+  loadSavedConfig,
+  saveSavedConfig,
   appendChat,
   serializeState,
   formatExportMarkdown,

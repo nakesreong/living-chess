@@ -217,15 +217,17 @@ function cancelPending(channel, reason = 'Отменено игроком') {
 
 // --- Brief Builders & Reply Normalizers ---
 
-function buildActiveAgentsSnapshot(selection, agentsDir) {
+function buildActiveAgentsSnapshot(selection, agentsDir, chess = null) {
   const slots = [selection.primary, ...selection.commentators];
   return slots.map((slot, idx) => {
     const h = loadAgentHarness(slot.agentId, agentsDir);
+    const cell = chess && slot.square ? chess.get(slot.square) : null;
+    const actualType = cell && cell.color === 'w' ? cell.type : null;
     return {
       role: idx === 0 ? 'primary' : 'commentator',
       agentId: slot.agentId,
-      label: formatSpeakerLabel(slot.agentId, slot.square),
-      piece: h.profile.piece,
+      label: formatSpeakerLabel(slot.agentId, slot.square, actualType),
+      piece: actualType ? actualType.toUpperCase() : h.profile.piece,
       square: slot.square,
       roleBadge: h.profile.roleBadge,
       reason: slot.reason,
@@ -297,7 +299,8 @@ function buildMoveBridgeBrief({
       },
       tacticalOracle: room.perception === 'eyes' ? oracle : null,
       oraclePeekAvailable: room.perception === 'pure',
-      activeAgents: buildActiveAgentsSnapshot(selection, agentsDir),
+      allowAgentTakeover: room.allowAgentTakeover !== false,
+      activeAgents: buildActiveAgentsSnapshot(selection, agentsDir, room.chess),
       recentChat
     }
   };
@@ -365,32 +368,47 @@ function buildChatBridgeBrief({
         : null,
       positionOracle: room.perception === 'eyes' ? oracle : null,
       oraclePeekAvailable: room.perception === 'pure',
-      activeAgents: buildActiveAgentsSnapshot(selection, agentsDir),
+      allowAgentTakeover: room.allowAgentTakeover !== false,
+      activeAgents: buildActiveAgentsSnapshot(selection, agentsDir, room.chess),
       recentChat
     }
   };
 }
 
-function resolveAgentDescriptor(agentIdOrPiece, fallbackSlot, tracker) {
-  if (agentIdOrPiece && AGENT_PROFILES[agentIdOrPiece]) {
-    const prof = AGENT_PROFILES[agentIdOrPiece];
-    const sq = Object.entries(tracker || {}).find(([, id]) => id === agentIdOrPiece)?.[0] || fallbackSlot.square || prof.homeSquare;
-    return {
-      agentId: agentIdOrPiece,
-      piece: prof.piece,
-      square: sq,
-      label: formatSpeakerLabel(agentIdOrPiece, sq),
-      emoji: prof.emoji,
-      color: prof.color
-    };
-  }
-  const prof = AGENT_PROFILES[fallbackSlot.agentId] || AGENT_PROFILES.king_e1;
+const PROMOTED_EMOJI = { q: '♕', r: '♖', b: '♗', n: '♘' };
+
+function resolveAgentDescriptor(agentIdOrPiece, fallbackSlot, tracker, chess = null, overrideSq = null) {
+  const pickSq = (agentId) => {
+    if (overrideSq) return overrideSq;
+    const squares = Object.entries(tracker || {})
+      .filter(([, id]) => id === agentId)
+      .map(([sq]) => sq);
+    if (agentId === 'pawn_corps' && squares.length > 1 && chess) {
+      const promoted = squares.find((sq) => {
+        const cell = chess.get(sq);
+        return cell && cell.color === 'w' && cell.type !== 'p';
+      });
+      if (promoted) return promoted;
+      return [...squares].sort((a, b) => parseInt(b[1], 10) - parseInt(a[1], 10))[0];
+    }
+    return squares[0] || fallbackSlot?.square || AGENT_PROFILES[agentId]?.homeSquare || '';
+  };
+
+  const targetId = agentIdOrPiece && AGENT_PROFILES[agentIdOrPiece]
+    ? agentIdOrPiece
+    : (fallbackSlot?.agentId && AGENT_PROFILES[fallbackSlot.agentId] ? fallbackSlot.agentId : 'king_e1');
+  const prof = AGENT_PROFILES[targetId];
+  const sq = pickSq(targetId);
+  const cell = chess && sq ? chess.get(sq) : null;
+  const actualType = cell && cell.color === 'w' ? cell.type : null;
+  const isPromotedPawn = targetId === 'pawn_corps' && actualType && actualType !== 'p';
+
   return {
-    agentId: fallbackSlot.agentId,
-    piece: prof.piece,
-    square: fallbackSlot.square,
-    label: formatSpeakerLabel(fallbackSlot.agentId, fallbackSlot.square),
-    emoji: prof.emoji,
+    agentId: targetId,
+    piece: isPromotedPawn ? actualType.toUpperCase() : prof.piece,
+    square: sq,
+    label: formatSpeakerLabel(targetId, sq, actualType),
+    emoji: isPromotedPawn ? (PROMOTED_EMOJI[actualType] || prof.emoji) : prof.emoji,
     color: prof.color
   };
 }
@@ -399,30 +417,61 @@ function normalizeBridgeMoveReply({ rawReply, fen, analysis, selection, room, ag
   const p = rawReply.payload || {};
   const { band, phase } = classifyByAuthority(analysis, room.authority);
   const moved = analysis.move;
+  const boardBefore = new Chess(fen);
 
-  let verdict = ['approve', 'warn', 'veto'].includes(p.verdict) ? p.verdict : 'approve';
+  const allowTakeover = room.allowAgentTakeover !== false && room.mode !== 'deadwood';
+  const requestedTakeover = p.verdict === 'takeover' || Boolean(p.takeoverSan || p.takeoverMove || p.takeover);
+  const takeoverObj = requestedTakeover
+    ? resolveLegalSuggestion(fen, p.takeoverSan || p.takeoverMove || p.move || p.suggestedSan || p.suggest)
+    : null;
+
+  let verdict = ['approve', 'warn', 'veto', 'takeover'].includes(p.verdict) ? p.verdict : 'approve';
+  if (requestedTakeover && takeoverObj && allowTakeover) {
+    verdict = 'takeover';
+  } else if (verdict === 'takeover') {
+    verdict = takeoverObj ? 'veto' : 'approve';
+  }
+
   const rawVerdict = verdict;
-  if (room.mode === 'coop' && analysis.whiteMatesNow) verdict = 'approve';
-  if (room.mode === 'coop' && room.perception === 'eyes') {
-    if (analysis.blackCheckmateIn1) verdict = 'veto';
-    else if (band === 'excellent' || band === 'good') verdict = 'approve';
-    else if (band === 'warn_zone' && verdict === 'veto') verdict = 'warn';
-    else if (band === 'veto_zone' && verdict === 'approve' && analysis.cpLoss >= phase.vetoThresholdCp + 40) {
-      verdict = 'veto';
+  if (verdict !== 'takeover') {
+    if (room.mode === 'coop' && analysis.whiteMatesNow) verdict = 'approve';
+    if (room.mode === 'coop' && room.perception === 'eyes') {
+      if (analysis.blackCheckmateIn1) verdict = 'veto';
+      else if (band === 'excellent' || band === 'good') verdict = 'approve';
+      else if (band === 'warn_zone' && verdict === 'veto') verdict = 'warn';
+      else if (band === 'veto_zone' && verdict === 'approve' && analysis.cpLoss >= phase.vetoThresholdCp + 40) {
+        verdict = 'veto';
+      }
     }
   }
 
-  let suggestedObj = resolveLegalSuggestion(fen, p.suggestedSan || p.suggest);
+  let suggestedObj = takeoverObj || resolveLegalSuggestion(fen, p.suggestedSan || p.suggest);
   if (!suggestedObj && (verdict === 'veto' || verdict === 'warn') && analysis.topCandidates[0]) {
     const top = analysis.topCandidates[0];
     if (top.san !== moved.san) suggestedObj = { san: top.san, from: top.from, to: top.to };
   }
 
-  const sp = resolveAgentDescriptor(p.speaker || p.agentId, selection.primary, selection.tracker);
-  const finalSq = verdict === 'veto' ? moved.from : moved.to;
-  const finalLabel = p.speakerLabel || formatSpeakerLabel(sp.agentId, finalSq);
+  const sp = resolveAgentDescriptor(
+    p.speaker || p.agentId,
+    selection.primary,
+    selection.tracker,
+    boardBefore,
+    verdict === 'takeover' && takeoverObj ? takeoverObj.from : moved.from
+  );
+  const finalSq = verdict === 'takeover' && takeoverObj
+    ? takeoverObj.to
+    : verdict === 'veto'
+      ? moved.from
+      : moved.to;
+  const movedFinalType = verdict === 'takeover' && takeoverObj
+    ? (takeoverObj.promotion || takeoverObj.piece)
+    : (moved.promotion || moved.piece);
+  const finalLabel = p.speakerLabel || formatSpeakerLabel(sp.agentId, finalSq, movedFinalType);
 
-  let finalMessage = String(p.message || p.msg || '').trim() || `Ход ${moved.san}.`;
+  let finalMessage = String(p.message || p.msg || '').trim()
+    || (verdict === 'takeover' && takeoverObj
+      ? `Перехватываю штурвал, Капитан — играю ${takeoverObj.san}!`
+      : `Ход ${moved.san}.`);
   if (verdict === 'veto' && rawVerdict === 'approve') {
     const threatStr = analysis.blackRefutation?.san ? ` после ${analysis.blackRefutation.san}` : '';
     const altStr = suggestedObj?.san ? ` Присмотрись к ${suggestedObj.san}.` : '';
@@ -445,7 +494,7 @@ function normalizeBridgeMoveReply({ rawReply, fen, analysis, selection, room, ag
           const rAgentId = r.agentId || r.speaker;
           let rd;
           if (rAgentId && AGENT_PROFILES[rAgentId]) {
-            rd = resolveAgentDescriptor(rAgentId, selection.primary, selection.tracker);
+            rd = resolveAgentDescriptor(rAgentId, selection.primary, selection.tracker, boardBefore, r.square || null);
           } else {
             const d = describePiece(r.piece || 'N', r.square || '');
             rd = { agentId: null, piece: d.type, square: d.square, label: r.label || d.label, emoji: d.emoji, color: d.color };
@@ -469,8 +518,11 @@ function normalizeBridgeMoveReply({ rawReply, fen, analysis, selection, room, ag
 
   return {
     verdict,
+    takeoverMove: verdict === 'takeover' && takeoverObj
+      ? { from: takeoverObj.from, to: takeoverObj.to, san: takeoverObj.san, promotion: takeoverObj.promotion || 'q' }
+      : null,
     agentId: sp.agentId,
-    speakerPiece: sp.piece,
+    speakerPiece: movedFinalType ? movedFinalType.toUpperCase() : sp.piece,
     speakerSquare: finalSq,
     speakerLabel: finalLabel,
     speakerEmoji: sp.emoji,
@@ -499,9 +551,14 @@ function normalizeBridgeMoveReply({ rawReply, fen, analysis, selection, room, ag
 
 function normalizeBridgeChatReply({ rawReply, fen, positionAnalysis, selection, room, agentsDir }) {
   const p = rawReply.payload || {};
-  const sp = resolveAgentDescriptor(p.speaker || p.agentId, selection.primary, selection.tracker);
+  const board = new Chess(fen);
+  const sp = resolveAgentDescriptor(p.speaker || p.agentId, selection.primary, selection.tracker, board);
 
-  let suggestedObj = resolveLegalSuggestion(fen, p.suggestedSan || p.suggest);
+  const allowTakeover = room.allowAgentTakeover !== false && room.mode !== 'deadwood';
+  const rawTakeoverStr = p.takeoverSan || p.takeoverMove || p.move || (p.verdict === 'takeover' ? (p.suggestedSan || p.suggest) : '');
+  const takeoverObj = allowTakeover && rawTakeoverStr ? resolveLegalSuggestion(fen, rawTakeoverStr) : null;
+
+  let suggestedObj = takeoverObj || resolveLegalSuggestion(fen, p.suggestedSan || p.suggest);
   if (!suggestedObj && !room.pendingVeto && positionAnalysis?.topCandidates?.[0]) {
     const top = positionAnalysis.topCandidates[0];
     suggestedObj = { san: top.san, from: top.from, to: top.to };
@@ -523,7 +580,7 @@ function normalizeBridgeChatReply({ rawReply, fen, positionAnalysis, selection, 
           const rAgentId = r.agentId || r.speaker;
           let rd;
           if (rAgentId && AGENT_PROFILES[rAgentId]) {
-            rd = resolveAgentDescriptor(rAgentId, selection.primary, selection.tracker);
+            rd = resolveAgentDescriptor(rAgentId, selection.primary, selection.tracker, board, r.square || null);
           } else {
             const d = describePiece(r.piece || 'N', r.square || '');
             rd = { agentId: null, piece: d.type, square: d.square, label: r.label || d.label, emoji: d.emoji, color: d.color };
@@ -545,17 +602,21 @@ function normalizeBridgeChatReply({ rawReply, fen, positionAnalysis, selection, 
         .filter(Boolean)
     : [];
 
-  const yieldVeto = Boolean(p.yieldVeto || p.yield) && room.mode !== 'guardrail' && !(room.pendingVeto?.isMateBlunder);
+  const yieldVeto = !takeoverObj && Boolean(p.yieldVeto || p.yield) && room.mode !== 'guardrail' && !(room.pendingVeto?.isMateBlunder);
 
   return {
     yieldVeto,
+    takeoverMove: takeoverObj
+      ? { from: takeoverObj.from, to: takeoverObj.to, san: takeoverObj.san, promotion: takeoverObj.promotion || 'q' }
+      : null,
     agentId: sp.agentId,
     speakerPiece: sp.piece,
     speakerSquare: sp.square,
     speakerLabel: p.speakerLabel || sp.label,
     speakerEmoji: sp.emoji,
     speakerColor: sp.color,
-    message: String(p.message || p.msg || '').trim() || 'Слушаю тебя, Капитан.',
+    message: String(p.message || p.msg || '').trim()
+      || (takeoverObj ? `Беру штурвал, Капитан — играю ${takeoverObj.san}!` : 'Слушаю тебя, Капитан.'),
     lesson: String(p.lesson || '').trim(),
     peekedOracle: Boolean(rawReply.peekedOracle),
     brokeFrame: Boolean(p.breakFrame || p.brokeFrame),
@@ -576,6 +637,8 @@ function normalizeBridgeChatReply({ rawReply, fen, positionAnalysis, selection, 
 module.exports = {
   sanitizeProfileName,
   resolveProfilePaths,
+  resolveLegalSuggestion,
+  resolveAgentDescriptor,
   createBridgeChannel,
   getBridgeStatus,
   waitForPending,

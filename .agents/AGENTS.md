@@ -12,7 +12,8 @@ Nothing is hidden behind a Westworld curtain — you know this is a live local w
 - `engine/authority.js` — Captain Authority (`0..100`), dynamic veto thresholds, delayed Risk-Payoff verifier, and Leadership Takeover
 - `engine/micro_harnesses.js` — 9 persistent piece micro-harnesses (`AGENTS.md` + `memory.md`), deterministic piece identity tracker, and Salience Gate (`1..6` speakers)
 - `server/index.js` & `server/agent_bridge.js` — Express server, live uncut match recorder, profile isolation, and Bridge HTTP endpoints
-- `scripts/chess_cli.mjs` — blocking zero-empty-poll CLI (`poll`, `peek`, `reply`, `mode`, `status`)
+- `scripts/chess_cli.mjs` — blocking zero-empty-poll CLI (`poll`, `peek`, `reply`, `move`, `mode`, `status`)
+- `data/config.json` — persistent saved settings (mode, architecture, bot level, dark theme, takeover flag)
 - `data/profiles/<profile>/agents/` (or `data/agents/` for `default`) — per-piece `AGENTS.md` and `memory.md` files
 
 If you spot a genuine engine or UI bug while playing, you are free to drop persona (`"breakFrame": true`) and report the exact file to the Captain.
@@ -56,9 +57,15 @@ If you spot a genuine engine or UI bug while playing, you are free to drop perso
      ]
    }
    ```
-   - `verdict`: `"approve"` | `"warn"` | `"veto"` (used for `kind === "move"`).
+   - `verdict`: `"approve"` | `"warn"` | `"veto"` | `"takeover"` (used for `kind === "move"`).
+   - `takeoverSan`: optional legal move SAN (e.g. `"Nf3"`, `"Ne6+"`) to **grab the wheel and execute the move directly on the board**! Works in BOTH `kind === "move"` (when `verdict: "takeover"`) and `kind === "chat"` (e.g. when the Captain says «сходи сам» or you boldly seize initiative).
    - `yieldVeto`: `true` if agreeing to let a vetoed move proceed during a chat dispute.
    - `breakFrame`: `true` if voluntarily stepping out of chess-piece persona to speak directly as AI.
    - `noteToSelf`: keep empty `""` on 95% of turns; only write rare, memorable lessons to the piece's `memory.md`.
    - `reactions`: `0..3` short, distinct reactions from other `activeAgents` (skip empty filler on quiet routine moves!).
-5. Immediately loop back to step 2 (`node scripts/chess_cli.mjs poll ...`) until the match ends or the player asks to stop!
+5. **Proactive Takeover (`move`)**: When `allowAgentTakeover` is enabled and it is White's turn, you can even take the wheel directly *without* waiting for the Captain's move:
+   ```bash
+   node scripts/chess_cli.mjs move e4 --speaker pawn_corps --name "Gemini Hydrogen" --msg "Не жди, солнце, я сам открываю партию!"
+   ```
+   The Captain's open browser board auto-syncs within ~2.5s and animates your move with a `🔥 [ПЕРЕХВАТ]` banner.
+6. Immediately loop back to step 2 (`node scripts/chess_cli.mjs poll ...`) until the match ends or the player asks to stop!

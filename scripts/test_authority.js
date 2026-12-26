@@ -393,6 +393,128 @@ test('Live Agent Bridge: blocking poll wakes instantly, peek flags oracle, reply
   assert.strictEqual(resolved.payload.message, 'Бодрый прыжок на f3!');
 });
 
+test('Promoted pawn displays as "Ферзь <sq> (из пешек)" and gets representative priority', () => {
+  assert.strictEqual(mh.formatSpeakerLabel('pawn_corps', 'd8', 'q'), 'Ферзь d8 (из пешек)');
+  assert.strictEqual(mh.formatSpeakerLabel('pawn_corps', 'e4', 'p'), 'Пешка e4');
+  const c = new Chess();
+  // Quick sequence leading to a promoted White queen on b8 (via pawn_corps)
+  const moves = ['a4', 'b5', 'axb5', 'a6', 'bxa6', 'Nc6', 'a7', 'Rb8', 'axb8=Q'];
+  for (const m of moves) c.move(m);
+  c.move('Na7');
+  const sel = mh.selectActiveAgents({ chess: c, context: 'chat', maxSpeakers: 6 });
+  const pawnSlot = [sel.primary, ...sel.commentators].find((s) => s.agentId === 'pawn_corps');
+  if (pawnSlot) {
+    assert.strictEqual(pawnSlot.square, 'b8', 'Promoted pawn on b8 should take priority over unpromoted pawns');
+  }
+});
+
+test('Persistent config saves & restores architecture, dark theme, and takeover flag across rooms', () => {
+  const tmpCfg = path.join(os.tmpdir(), `living_chess_cfg_${Date.now()}.json`);
+  try {
+    const r1 = server.createRoom('default', {
+      configFile: tmpCfg,
+      architecture: 'bridge',
+      botLevel: 'tactician',
+      allowAgentTakeover: true,
+      uiPrefs: { themeId: 'obsidian', skinId: 'staunton_classic', rendererId: 'dom-2d' }
+    });
+    server.saveSavedConfig(r1, tmpCfg);
+
+    const r2 = server.createRoom('default', { configFile: tmpCfg });
+    assert.strictEqual(r2.architecture, 'bridge');
+    assert.strictEqual(r2.botLevel, 'tactician');
+    assert.strictEqual(r2.allowAgentTakeover, true);
+    assert.strictEqual(r2.uiPrefs.themeId, 'obsidian');
+  } finally {
+    if (fs.existsSync(tmpCfg)) fs.unlinkSync(tmpCfg);
+  }
+});
+
+test('Live Agent Takeover works on move reply, chat reply, and proactive POST /api/bridge/move', async () => {
+  const tmpAgents = fs.mkdtempSync(path.join(os.tmpdir(), 'living_chess_takeover_'));
+  const room = server.createRoom('test-takeover', {
+    disableDiskLog: true,
+    architecture: 'bridge',
+    allowAgentTakeover: true,
+    agentsDir: tmpAgents
+  });
+
+  // 1) Move reply takeover
+  const fen0 = room.chess.fen();
+  const moveA = bot.analyzeAttemptedMove(fen0, 'a2', 'a3');
+  const sel0 = mh.selectActiveAgents({ chess: room.chess, context: 'move', touchedFrom: 'a2', analysis: moveA });
+  const moveTakeover = bridge.normalizeBridgeMoveReply({
+    rawReply: {
+      payload: { verdict: 'takeover', takeoverSan: 'e4', speaker: 'pawn_corps', message: 'Не а3, солнце — берём центр e4!' },
+      agentName: 'Gemini Hydrogen',
+      latencyMs: 12
+    },
+    fen: fen0,
+    analysis: moveA,
+    selection: sel0,
+    room,
+    agentsDir: tmpAgents
+  });
+  assert.strictEqual(moveTakeover.verdict, 'takeover');
+  assert.strictEqual(moveTakeover.takeoverMove?.san, 'e4');
+
+  // When allowAgentTakeover is disabled, takeover is blocked (never executes takeover) while preserving suggestion
+  room.allowAgentTakeover = false;
+  const blockedTakeover = bridge.normalizeBridgeMoveReply({
+    rawReply: { payload: { verdict: 'takeover', takeoverSan: 'e4', message: 'Хочу сам!' }, agentName: 'Gemini Hydrogen' },
+    fen: fen0,
+    analysis: moveA,
+    selection: sel0,
+    room,
+    agentsDir: tmpAgents
+  });
+  assert.notStrictEqual(blockedTakeover.verdict, 'takeover');
+  assert.strictEqual(blockedTakeover.takeoverMove, null);
+  assert.strictEqual(blockedTakeover.suggestedMove?.san, 'e4');
+  room.allowAgentTakeover = true;
+
+  // 2) Chat reply takeover
+  const chatTakeover = bridge.normalizeBridgeChatReply({
+    rawReply: { payload: { takeoverSan: 'Nf3', speaker: 'knight_g1', message: 'Показываю класс — Nf3!' }, agentName: 'Gemini Hydrogen' },
+    fen: fen0,
+    positionAnalysis: bot.analyzePositionForCouncil(fen0),
+    selection: sel0,
+    room,
+    agentsDir: tmpAgents
+  });
+  assert.strictEqual(chatTakeover.takeoverMove?.san, 'Nf3');
+
+  // 3) Proactive HTTP POST /api/bridge/move
+  const httpServer = await new Promise((resolve) => {
+    const s = server.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const port = httpServer.address().port;
+    const beforeVer = room.stateVersion;
+    const res = await fetch(`http://127.0.0.1:${port}/api/bridge/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId: 'test-takeover',
+        move: 'e4',
+        speaker: 'pawn_corps',
+        agentName: 'Gemini Hydrogen',
+        message: 'Беру штурвал сам — начинаем с e4!'
+      })
+    });
+    const data = await res.json();
+    assert.strictEqual(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(data)}`);
+    assert.strictEqual(data.ok, true);
+    assert.strictEqual(data.whiteMove.san, 'e4');
+    assert.ok(data.blackMove && data.blackMove.san, 'Black bot must reply after proactive takeover');
+    assert.ok(data.stateVersion > beforeVer, 'stateVersion must advance for live browser auto-sync');
+    assert.strictEqual(room.stats.takeovers, 1);
+  } finally {
+    httpServer.close();
+    fs.rmSync(tmpAgents, { recursive: true, force: true });
+  }
+});
+
 Promise.all(asyncQueue)
   .then(() => {
     console.log(`ALL ${passed}/${passed} AUTHORITY, TACTICS, LOGGING & MICRO-HARNESS TESTS PASSED!`);

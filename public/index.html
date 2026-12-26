@@ -16,7 +16,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>Живые Шахматы</h1>
-            <span id="app-version-badge" class="ver-badge">v1.9.0</span>
+            <span id="app-version-badge" class="ver-badge">v1.10.0</span>
           </div>
           <span class="subtitle" id="headerSubtitle">Кооп с 16 фигурами · Gemini + 0-токен бот</span>
         </div>
@@ -142,6 +142,7 @@
         <!-- Quick Argument Chips -->
         <div class="quick-chips" id="quickChips">
           <button class="chip" data-msg="Какой у нас сейчас лучший план и почему?">Какой план?</button>
+          <button class="chip" data-msg="Бери штурвал и сходи сам за белых, как считаешь нужным — посмотрим!">🔥 Сходи сам!</button>
           <button class="chip" data-msg="Объясни проще, чем именно плох мой ход?">Почему плохо?</button>
           <button class="chip" data-msg="Я вижу риск, это жертва ради атаки — доверься и иди!">Это жертва, иди!</button>
           <button class="chip" data-msg="Чёрные чем-нибудь грозят прямо сейчас?">Что грозит?</button>
@@ -239,7 +240,7 @@
 
       <div class="bridge-info-box hidden" id="bridgeInfoBox">
         <strong>🤖 Режим Live Agent Bridge (0 API-ключа)</strong>
-        <p>Доска ждёт живого субагента Antigravity (Hydrogen / Helium / Neon) или отдельную изолированную вкладку <b>Claude</b> через <code>node scripts/chess_cli.mjs poll</code>.</p>
+        <p>Доска ждёт живого субагента Antigravity (Hydrogen / Helium / Neon) или отдельную изолированную вкладку <b>Claude</b> через <code>node scripts/chess_cli.mjs poll</code>. Агент может перехватывать штурвал и сам ходить за белых командой <code>chess_cli.mjs move &lt;SAN&gt;</code>!</p>
       </div>
 
       <div class="field-grid" id="apiModelsRow">
@@ -266,12 +267,21 @@
         </div>
       </div>
 
-      <div class="field">
-        <label for="selPerception">Восприятие доски у фигур</label>
-        <select id="selPerception">
-          <option value="eyes">Зрячий мозг (точные факты + LLM, 0 галлюцинаций)</option>
-          <option value="pure">Чистый LLM (без подсказок + тул «подсмотреть в движок»)</option>
-        </select>
+      <div class="field-grid">
+        <div class="field">
+          <label for="selPerception">Восприятие доски у фигур</label>
+          <select id="selPerception">
+            <option value="eyes">Зрячий мозг (точные факты + LLM, 0 галлюцинаций)</option>
+            <option value="pure">Чистый LLM (без подсказок + тул «подсмотреть в движок»)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="selAgentTakeover">Перехват штурвала агентом</label>
+          <select id="selAgentTakeover">
+            <option value="on">🔥 Разрешён (агент может ходить сам и перехватывать ход)</option>
+            <option value="off">✋ Отключён (только советы, вето и споры)</option>
+          </select>
+        </div>
       </div>
 
       <div class="field">

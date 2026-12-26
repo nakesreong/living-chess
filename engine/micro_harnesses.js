@@ -311,9 +311,17 @@ function getAgentSquares(tracker, agentId) {
     .map(([sq]) => sq);
 }
 
-function formatSpeakerLabel(agentId, currentSquare) {
+const PROMOTED_LABELS = { q: 'Ферзь', r: 'Ладья', b: 'Слон', n: 'Конь' };
+
+function formatSpeakerLabel(agentId, currentSquare, boardPieceType = null) {
   const prof = AGENT_PROFILES[agentId] || AGENT_PROFILES.pawn_corps;
   if (agentId === 'pawn_corps') {
+    const pt = boardPieceType ? String(boardPieceType).toLowerCase() : null;
+    if (pt && PROMOTED_LABELS[pt]) {
+      return currentSquare
+        ? `${PROMOTED_LABELS[pt]} ${currentSquare} (из пешек)`
+        : `${PROMOTED_LABELS[pt]} (из пешек)`;
+    }
     return currentSquare ? `Пешка ${currentSquare}` : 'Рота Пешек';
   }
   return currentSquare ? `${prof.shortName.split(' ')[0]} ${currentSquare}` : prof.shortName;
@@ -479,6 +487,15 @@ function selectActiveAgents({
   const pickSquareFor = (agentId, preferredSq = null) => {
     const list = aliveByAgent.get(agentId) || [];
     if (preferredSq && list.includes(preferredSq)) return preferredSq;
+    if (agentId === 'pawn_corps' && list.length > 1) {
+      // Prefer any promoted pawn-queen/piece first, then the most advanced pawn on the board
+      const promoted = list.find((sq) => {
+        const cell = chess.get(sq);
+        return cell && cell.color === 'w' && cell.type !== 'p';
+      });
+      if (promoted) return promoted;
+      return [...list].sort((a, b) => parseInt(b[1], 10) - parseInt(a[1], 10))[0];
+    }
     return list[0] || AGENT_PROFILES[agentId]?.homeSquare || '';
   };
 
